@@ -1,0 +1,291 @@
+import datetime
+import re
+import socket
+import threading
+
+from base_plugin import BasePlugin, HookResult, HookStrategy
+
+__id__ = "whois_checker"
+__name__ = "Whois Checker"
+__description__ = "Command .whois {domain} — check the domain directly in the chat."
+__author__ = "@pussymamont"
+__version__ = "1.0.0"
+__min_version__ = "11.9.0"
+__icon__ = "RubyPlugins/0"
+
+WHOIS_PORT = 43
+TIMEOUT = 8
+IANA = "whois.iana.org"
+
+DOMAIN_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9-]{1,63}\.)+[a-z0-9-]{2,63}$")
+
+
+def normalize_domain(raw):
+    d = raw.strip().lower()
+    d = re.sub(r"^[a-z]+://", "", d)
+    d = d.split("/")[0].split("?")[0].split("#")[0]
+    d = d.split("@")[-1].split(":")[0]
+    if d.startswith("www."):
+        d = d[4:]
+    try:
+        d = d.encode("idna").decode("ascii")
+    except Exception:
+        return None
+    return d if DOMAIN_RE.match(d) else None
+
+
+def whois_query(server, query):
+    with socket.create_connection((server, WHOIS_PORT), timeout=TIMEOUT) as s:
+        s.settimeout(TIMEOUT)
+        s.sendall((query + "\r\n").encode("utf-8"))
+        chunks = []
+        while True:
+            data = s.recv(4096)
+            if not data:
+                break
+            chunks.append(data)
+    return b"".join(chunks).decode("utf-8", errors="replace")
+
+
+def find_whois_server(tld):
+    text = whois_query(IANA, tld)
+    for key in ("refer", "whois"):
+        m = re.search(r"^%s:\s*(\S+)" % key, text, re.I | re.M)
+        if m:
+            return m.group(1)
+    return None
+
+
+def get_whois(domain):
+    tld = domain.rsplit(".", 1)[-1]
+    server = find_whois_server(tld)
+    if not server:
+        return None, "Для зоны .%s не найден whois-сервер" % tld
+
+    text = whois_query(server, domain)
+
+    m = re.search(r"Registrar WHOIS Server:\s*(\S+)", text, re.I)
+    if m and m.group(1).lower() != server.lower():
+        try:
+            extra = whois_query(m.group(1), domain)
+            if extra:
+                text = text + "\n" + extra
+        except Exception:
+            pass
+    return text, None
+
+
+def first(text, *names):
+    for name in names:
+        m = re.search(r"^\s*%s:\s*(.+)$" % re.escape(name), text, re.I | re.M)
+        if m:
+            return m.group(1).strip()
+    return None
+
+BREAK_LINKS = False
+
+MONTHS = {m: i for i, m in enumerate(
+    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+
+STATUS_RU = {
+    "ok": "активен",
+    "active": "активен",
+    "inactive": "неактивен",
+    "registered": "зарегистрирован",
+    "delegated": "делегирован",
+    "notdelegated": "не делегирован",
+    "verified": "подтверждён",
+    "clienttransferprohibited": "запрет переноса",
+    "servertransferprohibited": "запрет переноса (реестр)",
+    "clientdeleteprohibited": "запрет удаления",
+    "serverdeleteprohibited": "запрет удаления (реестр)",
+    "clientupdateprohibited": "запрет изменений",
+    "serverupdateprohibited": "запрет изменений (реестр)",
+    "clientrenewprohibited": "запрет продления",
+    "serverrenewprohibited": "запрет продления (реестр)",
+    "clienthold": "приостановлен регистратором",
+    "serverhold": "приостановлен реестром",
+    "pendingdelete": "ожидает удаления",
+    "redemptionperiod": "период восстановления",
+    "pendingtransfer": "идёт перенос",
+    "pendingcreate": "ожидает создания",
+    "pendingrenew": "ожидает продления",
+    "pendingupdate": "ожидает обновления",
+}
+
+
+def plural(n, forms):
+    n = abs(n)
+    if n % 10 == 1 and n % 100 != 11:
+        return forms[0]
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return forms[1]
+    return forms[2]
+
+
+def nolink(s):
+    return s.replace(".", ".\u200b") if BREAK_LINKS else s
+
+
+def parse_date(value):
+    """Понимает 2027-06-22T21:00:00Z, 2027.06.22, 22.06.2027, 22-Jun-2027."""
+    if not value:
+        return None
+    v = value.strip()
+    try:
+        m = re.match(r"(\d{4})[-./](\d{2})[-./](\d{2})", v)
+        if m:
+            d = datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        else:
+            m = re.match(r"(\d{2})\.(\d{2})\.(\d{4})", v)
+            if m:
+                d = datetime.date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+            else:
+                m = re.match(r"(\d{1,2})[-\s]([A-Za-z]{3})[a-z]*[-\s](\d{4})", v)
+                if not m:
+                    return None
+                d = datetime.date(int(m.group(3)), MONTHS[m.group(2).lower()], int(m.group(1)))
+    except (ValueError, KeyError):
+        return None
+    return d if d.year >= 1970 else None
+
+
+def fmt_date(d):
+    return d.strftime("%d.%m.%Y")
+
+
+def age_str(d, today):
+    days = (today - d).days
+    if days < 0:
+        return ""
+    if days < 365:
+        return "%d %s" % (days, plural(days, ("день", "дня", "дней")))
+    years = days // 365
+    return "%d %s" % (years, plural(years, ("год", "года", "лет")))
+
+
+def collect_statuses(text):
+    raw = re.findall(r"^\s*(?:Domain Status|state|status):\s*(.+)$", text, re.I | re.M)
+    result = []
+    for line in raw:
+        line = re.sub(r"\s*https?://\S+", "", line)  # убираем ссылку на icann.org/epp
+        for part in line.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            ru = STATUS_RU.get(part.lower().replace(" ", ""), part)
+            if ru not in result:
+                result.append(ru)
+    return result[:5]
+
+
+def format_result(domain, text):
+    low = text.lower()
+    free_markers = ("no match", "not found", "no entries found",
+                    "no data found", "status: free", "is free", "available")
+    if not first(text, "Domain Name", "domain") and any(x in low for x in free_markers):
+        return "🟢 %s — похоже, свободен" % nolink(domain)
+
+    today = datetime.date.today()
+    body = []
+
+    registrar = first(text, "Registrar", "registrar")
+    if registrar:
+        body.append("🏢 Регистратор: %s" % registrar)
+
+    created = parse_date(first(text, "Creation Date", "created", "Registered On"))
+    if created:
+        age = age_str(created, today)
+        body.append("📅 Создан: %s%s" % (fmt_date(created), " · " + age if age else ""))
+
+    expires = parse_date(first(text, "Registry Expiry Date",
+                               "Registrar Registration Expiration Date",
+                               "paid-till", "Expiry Date", "expires"))
+    if expires:
+        left = (expires - today).days
+        if left < 0:
+            body.append("❌ Истёк: %s · %d %s назад" % (
+                fmt_date(expires), -left, plural(left, ("день", "дня", "дней"))))
+        else:
+            icon = "⚠️" if left <= 30 else "⏳"
+            body.append("%s Истекает: %s · через %d %s" % (
+                icon, fmt_date(expires), left, plural(left, ("день", "дня", "дней"))))
+
+    updated = parse_date(first(text, "Updated Date", "Last Updated", "last-modified"))
+    if updated:
+        body.append("✏️ Обновлён: %s" % fmt_date(updated))
+
+    statuses = collect_statuses(text)
+    if statuses:
+        body.append("🔒 Статус: %s" % ", ".join(statuses))
+
+    ns_raw = re.findall(r"^\s*(?:Name Server|nserver):\s*(\S+)", text, re.I | re.M)
+    ns = sorted(set(n.lower().rstrip(".") for n in ns_raw))[:6]
+    if ns:
+        body.append("🌐 NS:")
+        body.extend("  • " + nolink(n) for n in ns)
+
+    header = "🔎 " + nolink(domain)
+    if not body:
+        # Ничего не распознали: показываем сырой ответ, чтобы было видно, что пришло
+        raw = [l.strip() for l in text.splitlines() if l.strip() and not l.startswith(("%", "#", ">>>"))]
+        snippet = "\n".join(raw)[:700]
+        return header + "\nНе удалось разобрать ответ, сырой текст:\n" + (snippet or "(пусто)")
+    return header + "\n━━━━━━━━━━━━━━\n" + "\n".join(body)
+
+
+class WhoisPlugin(BasePlugin):
+    def on_plugin_load(self):
+        self.add_on_send_message_hook()
+
+    def on_send_message_hook(self, account, params):
+        msg = getattr(params, "message", None)
+        if not isinstance(msg, str):
+            return HookResult()
+
+        parts = msg.strip().split(maxsplit=1)
+        if not parts or parts[0].lower() != ".whois":
+            return HookResult()
+
+        if len(parts) < 2:
+            params.message = "Использование: .whois example.com"
+            return HookResult(strategy=HookStrategy.MODIFY, params=params)
+
+        domain = normalize_domain(parts[1])
+        if not domain:
+            params.message = "❌ Некорректный домен"
+            return HookResult(strategy=HookStrategy.MODIFY, params=params)
+
+        threading.Thread(target=self._worker, args=(params, domain), daemon=True).start()
+        return HookResult(strategy=HookStrategy.CANCEL)
+
+    def _worker(self, params, domain):
+        from android_utils import log, run_on_ui_thread
+        from client_utils import send_message
+
+        log("[whois] start: %s" % domain)
+        try:
+            text, err = get_whois(domain)
+            result = "❌ " + err if err else format_result(domain, text)
+        except socket.timeout:
+            result = "⏱ Whois-сервер не ответил вовремя"
+        except Exception as e:
+            result = "❌ Ошибка: %s" % e
+        log("[whois] result: %s" % result[:200])
+
+        peer = getattr(params, "peer", None)
+
+        def do_send():
+            try:
+                params.message = result
+                send_message(params)
+                log("[whois] sent via params")
+            except Exception as e:
+                log("[whois] send(params) failed: %s" % e)
+                try:
+                    send_message({"peer": peer, "message": result})
+                    log("[whois] sent via dict")
+                except Exception as e2:
+                    log("[whois] send(dict) failed: %s" % e2)
+
+        run_on_ui_thread(do_send)
