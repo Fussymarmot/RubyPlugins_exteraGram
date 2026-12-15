@@ -13,16 +13,11 @@
 - 🔐 **Domain Status** — registration status and restrictions.
 - 🌍 **DNS Servers** — domain name servers (NS).
 
-The plugin can also detect domains for which no registration record was found.
 
 ### 🚀 Usage
 
 ```text
 .whois example.com
 ```
-
-### 📌 About
-
-Check domain information quickly and conveniently without visiting external WHOIS services.
 
 **Made for ExteraGram.**
