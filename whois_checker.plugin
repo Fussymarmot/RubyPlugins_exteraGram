@@ -128,7 +128,6 @@ def nolink(s):
 
 
 def parse_date(value):
-    """Понимает 2027-06-22T21:00:00Z, 2027.06.22, 22.06.2027, 22-Jun-2027."""
     if not value:
         return None
     v = value.strip()
@@ -168,7 +167,7 @@ def collect_statuses(text):
     raw = re.findall(r"^\s*(?:Domain Status|state|status):\s*(.+)$", text, re.I | re.M)
     result = []
     for line in raw:
-        line = re.sub(r"\s*https?://\S+", "", line)  # убираем ссылку на icann.org/epp
+        line = re.sub(r"\s*https?://\S+", "", line)
         for part in line.split(","):
             part = part.strip()
             if not part:
@@ -227,7 +226,6 @@ def format_result(domain, text):
 
     header = "🔎 " + nolink(domain)
     if not body:
-        # Ничего не распознали: показываем сырой ответ, чтобы было видно, что пришло
         raw = [l.strip() for l in text.splitlines() if l.strip() and not l.startswith(("%", "#", ">>>"))]
         snippet = "\n".join(raw)[:700]
         return header + "\nНе удалось разобрать ответ, сырой текст:\n" + (snippet or "(пусто)")
