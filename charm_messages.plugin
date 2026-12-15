@@ -3,7 +3,7 @@ __name__ = "Charm Messages"
 __description__ = "Designing outgoing messages: animations and text effects."
 __author__ = "@pussymamont"
 __version__ = "1.0.0"
-__min_version__ = "11.9.0"
+__min_version__ = "13.1.1"
 __icon__ = "RubyPlugins/1"
 
 STRINGS = {
