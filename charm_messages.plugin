@@ -1,0 +1,823 @@
+__id__ = "charm_messages"
+__name__ = "Charm Messages"
+__description__ = "Designing outgoing messages: animations and text effects."
+__author__ = "@pussymamont"
+__version__ = "1.0.0"
+__min_version__ = "11.9.0"
+__icon__ = "RubyPlugins/1"
+
+STRINGS = {
+    "ru": {
+        "ANIMATION_INFO": (
+            ("type", "Печать", "Текст печатается по буквам"),
+            ("hearts", "Сердечки", "Сердечки меняются вокруг текста"),
+            ("dots", "Точки", "Загрузка с точками"),
+        ),
+        "CUTE_INFO": (
+            ("cute", "Cute", "Сердечки и каомодзи"),
+            ("kawaii", "Kawaii", "Звёздочки и каомодзи"),
+            ("stars", "Stars", "Звёздные узоры"),
+        ),
+        "EFFECT_INFO": (
+            ("pickme", "Пикми", "Сердечки, вздохи, смущение и обрывы фраз"),
+            ("wide", "Wide", "Широкие буквы (латиница)"),
+            ("smallcaps", "Smallcaps", "Маленькие капсы (латиница)"),
+            ("zalgo", "Zalgo", "Случайный хоррор-текст"),
+            ("reverse", "Реверс", "Переворачивает порядок символов в сообщении"),
+        ),
+        "STYLE_LABELS": [
+            "Без оформления",
+            "Печать (анимация)",
+            "Сердечки (анимация)",
+            "Точки (анимация)",
+            "Cute",
+            "Kawaii",
+            "Stars",
+            "Пикми",
+            "Wide",
+            "Smallcaps",
+            "Zalgo",
+            "Реверс",
+        ],
+        "U": {
+            "header": "Оформление сообщений",
+            "lang_sub": "Применится после повторного входа в настройки",
+            "auto_text": "Включить оформление",
+            "auto_sub": "Применять ко всем исходящим",
+            "style_text": "Стиль",
+            "speed_text": "Скорость анимации",
+            "speed_items": ["Быстро", "Обычно", "Медленно"],
+            "menu_text": "Пункт в меню чата",
+            "menu_sub": "Быстрый вход в настройки",
+            "menu_item_sub": "Настройки оформления",
+            "guide_divider": "Список стилей",
+            "anim_title": "Анимации",
+            "anim_sub": "Сообщение меняется на глазах",
+            "cute_title": "Милые стили",
+            "cute_sub": "Сердечки, звёзды, каомодзи",
+            "fx_title": "Эффекты",
+            "fx_sub": "Пикми, широкий текст, zalgo",
+            "footer": "Charm Messages v1.4.0",
+        },
+    },
+    "en": {
+        "ANIMATION_INFO": (
+            ("type", "Typing", "Text is typed letter by letter"),
+            ("hearts", "Hearts", "Hearts change around the text"),
+            ("dots", "Dots", "Loading dots"),
+        ),
+        "CUTE_INFO": (
+            ("cute", "Cute", "Hearts and a kaomoji"),
+            ("kawaii", "Kawaii", "Sparkles and a kaomoji"),
+            ("stars", "Stars", "Starry patterns"),
+        ),
+        "EFFECT_INFO": (
+            ("pickme", "Pick-me", "Hearts, sighs, shy pauses and unfinished phrases"),
+            ("wide", "Wide", "Wide letters (Latin)"),
+            ("smallcaps", "Smallcaps", "Small capitals (Latin)"),
+            ("zalgo", "Zalgo", "Random creepy text"),
+            ("reverse", "Reverse", "Reverses the character order of a message"),
+        ),
+        "STYLE_LABELS": [
+            "No styling",
+            "Typing (animation)",
+            "Hearts (animation)",
+            "Dots (animation)",
+            "Cute",
+            "Kawaii",
+            "Stars",
+            "Pick-me",
+            "Wide",
+            "Smallcaps",
+            "Zalgo",
+            "Reverse",
+        ],
+        "U": {
+            "header": "Message styling",
+            "lang_sub": "Applies after reopening settings",
+            "auto_text": "Enable styling",
+            "auto_sub": "Apply to all outgoing messages",
+            "style_text": "Style",
+            "speed_text": "Animation speed",
+            "speed_items": ["Fast", "Normal", "Slow"],
+            "menu_text": "Chat menu shortcut",
+            "menu_sub": "Quick access to settings",
+            "menu_item_sub": "Styling settings",
+            "guide_divider": "Style guide",
+            "anim_title": "Animations",
+            "anim_sub": "The message changes live",
+            "cute_title": "Cute styles",
+            "cute_sub": "Hearts, stars, kaomoji",
+            "fx_title": "Effects",
+            "fx_sub": "Pick-me, wide text, zalgo",
+            "footer": "Charm Messages v1.4.0",
+        },
+    },
+}
+
+ANIMATION_INFO = STRINGS["ru"]["ANIMATION_INFO"]
+CUTE_INFO = STRINGS["ru"]["CUTE_INFO"]
+EFFECT_INFO = STRINGS["ru"]["EFFECT_INFO"]
+
+import random
+import threading
+import time
+
+from base_plugin import BasePlugin, HookResult, HookStrategy, MenuItemData, MenuItemType
+from java import dynamic_proxy
+from ui.settings import Divider, Header, Selector, Switch, Text
+from android_utils import log
+from client_utils import (
+    edit_message,
+    get_messages_controller,
+    get_notification_center,
+    send_text,
+)
+from org.telegram.messenger import DialogObject, MessageObject, NotificationCenter
+
+MAX_TEXT = 3500
+ANIM_MAX = 500
+TOKEN_TTL = 30.0
+
+ZW_CHARS = "\u200b\u200c\u200d\u2060\u2063"
+SPEEDS = (700, 1100, 1800)
+MENU_ITEM_ID = "charm_messages_settings"
+
+ANIMATION_KEYS = tuple(key for key, _, _ in ANIMATION_INFO)
+ALL_INFO = ANIMATION_INFO + CUTE_INFO + EFFECT_INFO
+STYLE_KEYS = [""] + [key for key, _, _ in ALL_INFO]
+
+SMALL_CAPS = {
+    "a": "ᴀ", "b": "ʙ", "c": "ᴄ", "d": "ᴅ", "e": "ᴇ", "f": "ꜰ", "g": "ɢ",
+    "h": "ʜ", "i": "ɪ", "j": "ᴊ", "k": "ᴋ", "l": "ʟ", "m": "ᴍ", "n": "ɴ",
+    "o": "ᴏ", "p": "ᴘ", "q": "ǫ", "r": "ʀ", "s": "ꜱ", "t": "ᴛ", "u": "ᴜ",
+    "v": "ᴠ", "w": "ᴡ", "x": "x", "y": "ʏ", "z": "ᴢ",
+}
+
+ZALGO_UP = (
+    "\u0300", "\u0301", "\u0302", "\u0303", "\u0304", "\u0306", "\u0307",
+    "\u0308", "\u0309", "\u030a", "\u030b", "\u030c", "\u0311", "\u0312",
+    "\u033d", "\u033e", "\u0346", "\u034a", "\u034b", "\u034c", "\u0350",
+)
+ZALGO_DOWN = (
+    "\u0316", "\u0317", "\u0318", "\u0319", "\u031c", "\u031d", "\u031e",
+    "\u031f", "\u0320", "\u0324", "\u0325", "\u0326", "\u0329", "\u032a",
+    "\u032b", "\u032c", "\u032d", "\u032e", "\u032f", "\u0330", "\u0333",
+)
+ZALGO_MID = ("\u0315", "\u031b", "\u0334", "\u0335", "\u0337", "\u0338")
+ZALGO_STRIKE = ("\u0334", "\u0335", "\u0336", "\u0337", "\u0338")
+ZALGO_MODES = ("chaos", "rise", "drown", "strike")
+
+
+def _fit(text, limit=4000):
+    if not text:
+        return text
+    total = 0
+    out = []
+    for ch in text:
+        size = 2 if ord(ch) > 0xFFFF else 1
+        if total + size > limit:
+            break
+        out.append(ch)
+        total += size
+    return "".join(out)
+
+
+def _u16len(text):
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _make_token():
+    return "\u2063" + "".join(random.choice(ZW_CHARS) for _ in range(10))
+
+
+def _as_text(value):
+    if value is None:
+        return ""
+    try:
+        return str(value)
+    except Exception:
+        return ""
+
+
+def _is_short(text):
+    return "\n" not in text and len(text) <= 24
+
+
+def _zalgo(text, mode=None, limit=3900):
+    if not text:
+        return text
+    mode = mode or random.choice(ZALGO_MODES)
+    budget = limit - _u16len(text)
+    out = []
+    for ch in text:
+        out.append(ch)
+        if not ch.isalpha() or budget <= 0:
+            continue
+        if mode == "rise":
+            marks = random.choices(ZALGO_UP, k=random.randint(2, 6))
+        elif mode == "drown":
+            marks = random.choices(ZALGO_DOWN, k=random.randint(2, 6))
+        elif mode == "strike":
+            marks = random.choices(ZALGO_STRIKE, k=random.randint(1, 2))
+            marks += random.choices(ZALGO_UP + ZALGO_DOWN, k=random.randint(0, 1))
+        else:
+            marks = random.choices(ZALGO_UP, k=random.randint(0, 4))
+            marks += random.choices(ZALGO_DOWN, k=random.randint(0, 4))
+            marks += random.choices(ZALGO_MID, k=random.randint(0, 1))
+        marks = marks[:budget]
+        budget -= len(marks)
+        out.extend(marks)
+    return "".join(out)
+
+
+def _to_wide(text):
+    out = []
+    for ch in text:
+        code = ord(ch)
+        if 0x21 <= code <= 0x7E:
+            out.append(chr(code + 0xFEE0))
+        elif ch == " ":
+            out.append("\u3000")
+        elif ch.isalpha():
+            out.append(ch + "\u2009")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def style_cute(text):
+    if _is_short(text):
+        return "₊˚⊹♡ %s ♡⊹˚₊\n(｡•ᴗ•｡)っ♡" % text
+    return "₊˚⊹♡ ✧ ♡⊹˚₊\n%s\n(｡•ᴗ•｡)っ♡" % text
+
+
+def style_kawaii(text):
+    if _is_short(text):
+        return "⋆｡°✩ %s ✩°｡⋆\n(っ◔◡◔)っ ♥" % text
+    return "⋆｡°✩ ♡ ✩°｡⋆\n%s\n(っ◔◡◔)っ ♥" % text
+
+
+def style_stars(text):
+    if _is_short(text):
+        return "✦ ⋆ ｡˚ %s ˚｡ ⋆ ✦" % text
+    return "✦ ⋆ ｡˚ ✧ ˚｡ ⋆ ✦\n%s\n⋆｡°✩ ✦" % text
+
+
+def style_pickme(text, english=False):
+    body = text.strip()
+    if not body:
+        return text
+
+    if english:
+        prefixes = (
+            "", "♡ ", "mm... ", "ahh... ", "mhm... ",
+            "*softly sighs* ", "*shyly exhales* ", "*lets out a quiet moan* ",
+            "oh god... ", "damn... ", "ugh... ",
+        )
+        suffixes = (
+            "", " ♡", " ...♡", " hehe...", " *sighs*", " mmh...",
+            " ...oh", " ♥", " *blushes*",
+        )
+        spicy_prefixes = ("fuck... ", "shit... ", "oh, damn... ", "*soft moan* ")
+        spicy_suffixes = (" ...fuck", " oh god...", " *quietly moans*", " damn ♡")
+        interjections = ("mmh", "ahh", "oh god", "damn", "ugh", "fuck")
+    else:
+        prefixes = (
+            "", "♡ ", "м-м... ", "ммм... ", "ахх... ", "мгх... ",
+            "*тихо вздыхает* ", "*смущённо выдыхает* ",
+            "*тихо стонет* ", "*тяжело вздыхает* ", "господи... ",
+            "боже... ", "ну блииин... ", "чёрт... ",
+        )
+        suffixes = (
+            "", " ♡", " ...♡", " хех...", " *вздыхает*", " ммм...",
+            " ...ну вот", " ♥", " *смущается*", " ах...",
+        )
+        spicy_prefixes = ("блять... ", "сука... ", "да ну нахуй... ", "*сдавленно стонет* ")
+        spicy_suffixes = (" ...блять", " господи...", " *тихо стонет*", " ну нахуй ♡")
+        interjections = ("м-м", "ахх", "мгх", "боже", "чёрт", "блять")
+
+    # Keep stronger expressions occasional so the style stays varied, not noisy.
+    spicy = random.random() < 0.16
+    prefix = random.choice(spicy_prefixes if spicy else prefixes)
+    suffix = random.choice(spicy_suffixes if spicy else suffixes)
+
+    # Occasionally add a small reaction after the first natural pause.
+    if len(body.split()) >= 5 and random.random() < 0.18:
+        for mark in (",", "—", ";", ":"):
+            pos = body.find(mark)
+            if 0 < pos < len(body) - 1:
+                reaction = random.choice(interjections)
+                body = body[:pos + 1] + " " + reaction + "... " + body[pos + 1:].lstrip()
+                break
+
+    decoration = random.choice(("♡ ", "₊˚♡ ", "", "♡ "))
+    return _fit(prefix + decoration + body + suffix)
+
+
+def style_reverse(text):
+    return "\n".join(line[::-1] for line in text.split("\n"))
+
+
+def style_wide(text):
+    return _to_wide(text)
+
+
+def style_smallcaps(text):
+    return "".join(SMALL_CAPS.get(ch, ch) for ch in text)
+
+
+def style_zalgo(text):
+    return _zalgo(text)
+
+
+STATIC_STYLES = {
+    "cute": style_cute,
+    "kawaii": style_kawaii,
+    "stars": style_stars,
+    "pickme": style_pickme,
+    "wide": style_wide,
+    "smallcaps": style_smallcaps,
+    "zalgo": style_zalgo,
+    "reverse": style_reverse,
+}
+
+def _type_frames(text):
+    total = len(text)
+    steps = min(10, max(4, total))
+    frames = []
+    for step in range(1, steps + 1):
+        count = max(1, round(total * step / steps))
+        frames.append(text[:count] + "|")
+    frames.append(text)
+    return frames
+
+
+def _dedupe(frames):
+    result = []
+    for frame in frames:
+        if not result or result[-1] != frame:
+            result.append(frame)
+    return result
+
+
+def build_animation(preset, text):
+    if preset == "hearts":
+        return [
+            "%s %s %s" % (h, text, h)
+            for h in ("🤍", "💗", "💖", "💘", "💝", "❤️")
+        ] + [text]
+    if preset == "dots":
+        return ["⏳ " + text + "." * i for i in range(0, 4)] + [text]
+    return _type_frames(text)
+
+
+def _clear_entities(params):
+    try:
+        if getattr(params, "entities", None) is not None:
+            params.entities = None
+    except Exception:
+        pass
+
+
+class _Animation:
+    def __init__(self, account, peer, frames, interval):
+        self.account = account
+        self.peer = peer
+        self.frames = frames
+        self.interval = interval
+        self.token = None
+        self.started = False
+        self.stop = threading.Event()
+        self.timer = None
+
+
+class _SentDelegate(dynamic_proxy(NotificationCenter.NotificationCenterDelegate)):
+    def __init__(self, plugin):
+        super().__init__()
+        self.plugin = plugin
+
+    def didReceivedNotification(self, id, account, args):
+        try:
+            self.plugin._on_message_sent(account, args)
+        except Exception as e:
+            log("[charm_messages] notification error: %s" % e)
+
+
+class CharmMessagesPlugin(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self._lock = threading.Lock()
+        self._sessions = []
+        self._observed = set()
+        self._delegate = None
+        self._menu_handle = None
+        self._unloaded = False
+
+    def on_plugin_load(self):
+        self._unloaded = False
+        self.add_on_send_message_hook()
+        try:
+            self._sync_chat_menu()
+        except Exception as e:
+            log("[charm_messages] optional chat menu unavailable: %s" % e)
+        self.log("Charm Messages loaded")
+
+    def on_plugin_unload(self):
+        self._unloaded = True
+        with self._lock:
+            sessions = list(self._sessions)
+            self._sessions = []
+        for session in sessions:
+            session.stop.set()
+            if session.timer is not None:
+                try:
+                    session.timer.cancel()
+                except Exception:
+                    pass
+        for account in list(self._observed):
+            try:
+                get_notification_center(account).removeObserver(
+                    self._delegate, NotificationCenter.messageReceivedByServer
+                )
+            except Exception:
+                pass
+        self._observed.clear()
+        self._remove_chat_menu()
+
+
+    def _lang(self):
+        try:
+            index = int(self.get_setting("lang", 0))
+        except Exception:
+            index = 0
+        return STRINGS["en" if index == 1 else "ru"]
+
+    def create_settings(self):
+        L = self._lang()
+        U = L["U"]
+        return [
+            Header(text=U["header"]),
+            Selector(
+                key="lang",
+                text="Язык / Language",
+                default=0,
+                items=["Русский", "English"],
+                icon="msg_language",
+            ),
+            Switch(
+                key="auto_apply",
+                text=U["auto_text"],
+                default=True,
+                subtext=U["auto_sub"],
+                icon="msg_settings",
+            ),
+            Selector(
+                key="style",
+                text=U["style_text"],
+                default=0,
+                items=list(L["STYLE_LABELS"]),
+                icon="msg_list",
+            ),
+            Selector(
+                key="speed",
+                text=U["speed_text"],
+                default=1,
+                items=list(U["speed_items"]),
+                icon="msg_settings",
+            ),
+            Switch(
+                key="chat_menu",
+                text=U["menu_text"],
+                default=False,
+                subtext=U["menu_sub"],
+                icon="msg_settings",
+                on_change=self._on_chat_menu_toggle,
+            ),
+            Divider(text=U["guide_divider"]),
+            Text(
+                text=U["anim_title"],
+                subtext=U["anim_sub"],
+                icon="msg_list",
+                create_sub_fragment=self._animations_page,
+            ),
+            Text(
+                text=U["cute_title"],
+                subtext=U["cute_sub"],
+                icon="msg_list",
+                create_sub_fragment=self._cute_page,
+            ),
+            Text(
+                text=U["fx_title"],
+                subtext=U["fx_sub"],
+                icon="msg_list",
+                create_sub_fragment=self._effects_page,
+            ),
+            Divider(text=U["footer"]),
+        ]
+
+    def _info_page(self, title, items):
+        result = [Header(text=title)]
+        for _, label, description in items:
+            result.append(Text(text=label, subtext=description, icon="msg_text"))
+        return result
+
+    def _animations_page(self):
+        L = self._lang()
+        return self._info_page(L["U"]["anim_title"], L["ANIMATION_INFO"])
+
+    def _cute_page(self):
+        L = self._lang()
+        return self._info_page(L["U"]["cute_title"], L["CUTE_INFO"])
+
+    def _effects_page(self):
+        L = self._lang()
+        return self._info_page(L["U"]["fx_title"], L["EFFECT_INFO"])
+
+    def _selected_style(self):
+        try:
+            index = int(self.get_setting("style", 0))
+        except Exception:
+            index = 0
+        if 0 <= index < len(STYLE_KEYS):
+            return STYLE_KEYS[index]
+        return ""
+
+    def _interval(self):
+        try:
+            index = int(self.get_setting("speed", 1))
+        except Exception:
+            index = 1
+        if 0 <= index < len(SPEEDS):
+            return SPEEDS[index] / 1000.0
+        return SPEEDS[1] / 1000.0
+
+    def _on_chat_menu_toggle(self, value):
+        try:
+            if value:
+                self._add_chat_menu()
+            else:
+                self._remove_chat_menu()
+        except Exception as e:
+            log("[charm_messages] chat menu error: %s" % e)
+
+    def _sync_chat_menu(self):
+        try:
+            if self.get_setting("chat_menu", False):
+                self._add_chat_menu()
+            else:
+                self._remove_chat_menu()
+        except Exception as e:
+            log("[charm_messages] chat menu sync error: %s" % e)
+
+    def _add_chat_menu(self):
+        if self._menu_handle is not None:
+            return
+        try:
+            self.remove_menu_item(MENU_ITEM_ID)
+        except Exception:
+            pass
+        self._menu_handle = self.add_menu_item(
+            MenuItemData(
+                menu_type=MenuItemType.CHAT_ACTION_MENU,
+                text="Charm Messages",
+                subtext=self._lang()["U"]["menu_item_sub"],
+                icon="msg_settings",
+                item_id=MENU_ITEM_ID,
+                priority=10,
+                on_click=self._open_settings,
+            )
+        )
+
+    def _remove_chat_menu(self):
+        if self._menu_handle is None:
+            return
+        try:
+            self.remove_menu_item(MENU_ITEM_ID)
+        except Exception as e:
+            log("[charm_messages] menu remove error: %s" % e)
+        self._menu_handle = None
+
+    def _open_settings(self, _context=None):
+        try:
+            from com.exteragram.messenger.plugins import PluginsController
+
+            PluginsController.openPluginSettings(__id__)
+        except Exception as e:
+            log("[charm_messages] open settings error: %s" % e)
+
+
+    def _looks_like_command(self, text):
+        if not text or text[0] not in "./!":
+            return False
+        first = text.split(maxsplit=1)[0]
+        if len(first) < 2:
+            return False
+        for ch in first[1:]:
+            if ch.isascii() and (ch.isalnum() or ch in "_-@"):
+                continue
+            return False
+        return True
+
+    def on_send_message_hook(self, account, params):
+        if not self.get_setting("auto_apply", True):
+            return HookResult()
+
+        raw = getattr(params, "message", None)
+        if not isinstance(raw, str):
+            return HookResult()
+
+        text = raw.strip()
+        if not text:
+            return HookResult()
+
+        if text.startswith("\u2063"):
+            return HookResult()
+
+        if self._looks_like_command(text):
+            return HookResult()
+
+        style = self._selected_style()
+        if not style:
+            return HookResult()
+
+        if _u16len(text) > MAX_TEXT:
+            return HookResult()
+
+        if style in ANIMATION_KEYS:
+            if len(text) > ANIM_MAX:
+                return HookResult()
+            return self._start_animation(account, params, style, text)
+
+        if style == "pickme":
+            try:
+                english = int(self.get_setting("lang", 0)) == 1
+            except Exception:
+                english = False
+            params.message = style_pickme(text, english=english)
+        else:
+            params.message = _fit(STATIC_STYLES[style](text))
+        _clear_entities(params)
+        return HookResult(strategy=HookStrategy.MODIFY, params=params)
+
+    def _start_animation(self, account, params, preset, body):
+        peer = getattr(params, "peer", None)
+        try:
+            peer = int(peer)
+        except Exception:
+            return HookResult()
+
+        if getattr(params, "scheduleDate", 0):
+            return HookResult()
+
+        try:
+            if DialogObject.isEncryptedDialog(peer):
+                return HookResult()
+        except Exception:
+            pass
+
+        frames = [_fit(frame) for frame in _dedupe(build_animation(preset, body))]
+        if len(frames) < 2:
+            return HookResult()
+
+        session = _Animation(account, peer, frames, self._interval())
+        session.token = _make_token()
+        with self._lock:
+            self._sessions.append(session)
+
+        self._ensure_observer(account)
+
+        send_kwargs = {}
+        for key in ("replyToMsg", "replyToTopMsg", "replyQuote"):
+            value = getattr(params, key, None)
+            if value is not None:
+                send_kwargs[key] = value
+        effect_id = getattr(params, "effect_id", 0)
+        if effect_id:
+            send_kwargs["effect_id"] = effect_id
+        if not getattr(params, "notify", True):
+            send_kwargs["notify"] = False
+
+        try:
+            send_text(
+                peer, session.token + frames[0], account=account, **send_kwargs
+            )
+        except Exception as e:
+            log("[charm_messages] send error: %s" % e)
+            self._remove_session(session)
+            return HookResult()
+
+        timer = threading.Timer(TOKEN_TTL, self._expire_session, args=(session,))
+        timer.daemon = True
+        session.timer = timer
+        timer.start()
+
+        return HookResult(strategy=HookStrategy.CANCEL)
+
+    def _ensure_observer(self, account):
+        if account in self._observed:
+            return
+        try:
+            center = get_notification_center(account)
+            if center is None:
+                return
+            if self._delegate is None:
+                self._delegate = _SentDelegate(self)
+            center.addObserver(
+                self._delegate, NotificationCenter.messageReceivedByServer
+            )
+            self._observed.add(account)
+        except Exception as e:
+            log("[charm_messages] observer error: %s" % e)
+
+    def _on_message_sent(self, account, args):
+        try:
+            message = args[2]
+        except Exception:
+            return
+
+        owner = getattr(message, "messageOwner", None)
+        if owner is not None:
+            text = _as_text(getattr(owner, "message", None))
+        else:
+            text = _as_text(getattr(message, "message", None)) or _as_text(message)
+        if not text:
+            return
+
+        with self._lock:
+            matched = [
+                s
+                for s in self._sessions
+                if s.account == account
+                and s.token
+                and s.token in text
+                and not s.started
+                and not s.stop.is_set()
+            ]
+
+        for session in matched:
+            target = self._resolve_message(account, args, message)
+            if target is None:
+                continue
+            session.started = True
+            if session.timer is not None:
+                try:
+                    session.timer.cancel()
+                except Exception:
+                    pass
+            thread = threading.Thread(
+                target=self._animate, args=(session, target), daemon=True
+            )
+            thread.start()
+
+    def _resolve_message(self, account, args, message):
+        new_id = 0
+        try:
+            new_id = int(args[1])
+        except Exception:
+            pass
+
+        if new_id:
+            try:
+                obj = get_messages_controller(account).dialogMessagesByIds.get(new_id)
+                if obj is not None:
+                    return obj
+            except Exception:
+                pass
+
+        if hasattr(message, "messageOwner"):
+            return message
+
+        if new_id:
+            try:
+                return MessageObject(account, message, False, False)
+            except Exception as e:
+                log("[charm_messages] MessageObject error: %s" % e)
+        return None
+
+    def _animate(self, session, message):
+        try:
+            for frame in session.frames[1:]:
+                if session.stop.is_set() or self._unloaded:
+                    return
+                time.sleep(session.interval)
+                if session.stop.is_set() or self._unloaded:
+                    return
+                try:
+                    edit_message(message, text=frame, account=session.account)
+                except Exception as e:
+                    log("[charm_messages] edit error: %s" % e)
+                    return
+        finally:
+            self._remove_session(session)
+
+    def _expire_session(self, session):
+        if session.started:
+            return
+        self._remove_session(session)
+        log("[charm_messages] animation placeholder expired")
+
+    def _remove_session(self, session):
+        with self._lock:
+            if session in self._sessions:
+                self._sessions.remove(session)

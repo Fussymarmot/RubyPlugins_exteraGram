@@ -20,4 +20,68 @@
 .whois example.com
 ```
 
+## 💖 Charm Messages
+
+> Cute and animated styling for outgoing messages — configured entirely from the plugin settings, without chat commands.
+
+### ✨ Features
+
+- 🎞 **Animations** — the message is sent once and then edited frame by frame: typing, hearts and dots.
+- 💕 **Cute styles** — hearts, kaomoji and star patterns.
+- 🖼 **Text effects** — pick-me, wide letters, small caps, zalgo and reverse.
+- 🌍 **Bilingual settings** — Русский / English, switchable inside the plugin.
+- ⚙️ **Settings only** — choose a style, animation speed and whether messages are styled at all.
+- 📌 **Chat menu shortcut** — an optional switch adds a Charm Messages item to the chat three-dot menu.
+- 🛡 **Safe limits** — animations are skipped in secret chats and for scheduled messages, very long texts are sent unchanged, and messages that look like bot/plugin commands (`.whois`, `/start`) are not touched.
+
+### 🚀 Usage
+
+Open **Plugins → Charm Messages** and choose a style. The selected style is applied automatically to every outgoing text message.
+
+- **No styling** — messages are sent as typed (default).
+- **Animation** — a placeholder message is sent and edited frame by frame; the last frame is the clean original text.
+- **Cute style / Text effect** — the text is decorated before sending.
+
+Settings:
+
+| Setting | Description |
+|---------|-------------|
+| Язык / Language | Русский or English. Applies after reopening the settings screen. |
+| Enable styling | Applies the selected style to all outgoing messages. |
+| Style | The style itself. Default is **No styling**. |
+| Animation speed | Fast (~0.7 s), Normal (~1.1 s) or Slow (~1.8 s) between frames. |
+| Chat menu shortcut | Adds a Charm Messages item to the chat three-dot menu; it opens these settings. |
+
+### 🎞 Animations
+
+| Style | Description |
+|-------|-------------|
+| Typing / Печать | Types the text letter by letter. |
+| Hearts / Сердечки | Cycles white, pink and red hearts around the text. |
+| Dots / Точки | Shows a loading hourglass and growing dots after the text. |
+
+Animations edit one message instead of sending new ones. They are skipped in secret chats, for scheduled messages and for texts longer than 500 characters.
+
+### 💕 Cute styles
+
+| Style | Description |
+|-------|-------------|
+| Cute | Hearts and a kaomoji around the text. |
+| Kawaii | Sparkles and a kaomoji. |
+| Stars | Star patterns above and below. |
+
+Short one-line messages (up to 24 characters) get an inline decoration; longer messages get a header and a footer so the text itself is not altered.
+
+### 🖼 Text effects
+
+| Style | Description |
+|-------|-------------|
+| Pick-me / Пикми | Adds hearts, sighs and shy prefixes or suffixes in the plugin's language (RU/EN); long phrases may get an “...” pause. |
+| Wide | Turns Latin letters into fullwidth characters and adds thin spaces after other letters. |
+| Smallcaps | Replaces Latin letters with small capitals. |
+| Zalgo | Adds random combining marks in one of four modes: chaos, rise, drown or strike. |
+| Reverse / Реверс | Reverses the character order of each line. |
+
+Decorated text is kept inside Telegram's message length limit. Very long messages (over 3500 UTF-16 units) are sent without styling. If Telegram starts rate-limiting edits, choose a slower animation speed.
+
 **Made for ExteraGram.**
