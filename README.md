@@ -84,4 +84,26 @@ Short one-line messages (up to 24 characters) get an inline decoration; longer m
 
 Decorated text is kept inside Telegram's message length limit. Very long messages (over 3500 UTF-16 units) are sent without styling. If Telegram starts rate-limiting edits, choose a slower animation speed.
 
+## 🏷 Tag All
+
+> Mention everyone in a group with a single command — quickly gather your chat.
+
+### ✨ Features
+
+- 📣 **One command** — `.tagall` mentions all group members.
+- ✍️ **Custom text** — add your own call-to-action after the command.
+- 👥 **All member types** — works in basic groups and supergroups.
+- 🧩 **Reliable mentions** — uses Telegram mention entities, so users without a username are mentioned too.
+- 📦 **Long member lists** — the message is split into several parts when it does not fit into one message.
+- 🧹 **Clean mentions** — skips yourself, bots and deleted accounts.
+
+### 🚀 Usage
+
+```text
+.tagall
+.tagall Meeting in 5 minutes!
+```
+
+Without extra text, the message starts with `📢`. The list of participants is limited to 1000 members per invocation.
+
 **Made for ExteraGram.**

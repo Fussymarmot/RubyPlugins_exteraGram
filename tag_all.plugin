@@ -1,0 +1,600 @@
+import threading
+import time
+
+from base_plugin import BasePlugin, HookResult, HookStrategy
+
+__id__ = "tag_all"
+__name__ = "Tag All"
+__description__ = "Command .tagall [text] — mention everyone in the group."
+__author__ = "@pussymamont"
+__version__ = "1.8.2"
+__min_version__ = "13.1.1"
+__icon__ = "RubyPlugins/2"
+
+DEFAULT_HEADER = "📢"
+MSG_NOT_GROUP = "❌ Team.tagall only works in groups"
+MSG_NO_MEMBERS = "❌ We couldn’t find any participants to mention."
+MAX_PARTICIPANTS = 1000
+MAX_MENTIONS_PER_MESSAGE = 90
+MAX_CHUNK_U16 = 3500
+CHAT_LOAD_TIMEOUT = 2
+SEND_DELAY = 0.7
+
+
+def _log(message):
+    try:
+        from android_utils import log
+
+        log(message)
+    except Exception:
+        pass
+
+
+def _fit_u16(text, limit):
+    total = 0
+    out = []
+    for ch in text or "":
+        size = 2 if ord(ch) > 0xFFFF else 1
+        if total + size > limit:
+            break
+        out.append(ch)
+        total += size
+    return "".join(out)
+
+
+def _u16len(text):
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _to_py_list(value):
+    if value is None:
+        return []
+    try:
+        return list(value)
+    except Exception:
+        pass
+    try:
+        return [value.get(i) for i in range(int(value.size()))]
+    except Exception:
+        return []
+
+
+def _pick_username(user):
+    try:
+        username = str(getattr(user, "username", None) or "").strip()
+    except Exception:
+        username = ""
+    if username:
+        return username
+
+    fallback = None
+    try:
+        for entry in _to_py_list(getattr(user, "usernames", None)):
+            if entry is None:
+                continue
+            candidate = str(getattr(entry, "username", None) or "").strip()
+            if not candidate:
+                continue
+            try:
+                active = bool(getattr(entry, "active", False))
+            except Exception:
+                active = False
+            if active:
+                return candidate
+            if fallback is None:
+                fallback = candidate
+    except Exception:
+        pass
+    return fallback
+
+
+def _user_info(user, uid):
+    if not uid:
+        return None
+    if user is None:
+        return {
+            "id": uid,
+            "name": "Участник",
+            "username": None,
+            "bot": False,
+            "deleted": False,
+            "input_user": None,
+        }
+
+    def text_field(name):
+        try:
+            return str(getattr(user, name, None) or "").strip()
+        except Exception:
+            return ""
+
+    first = text_field("first_name")
+    last = text_field("last_name")
+    username = _pick_username(user)
+    name = " ".join(part for part in (first, last) if part)
+    name = " ".join(name.split()) if name else (
+        ("@" + username) if username else "Участник"
+    )
+
+    try:
+        is_bot = bool(getattr(user, "bot", False))
+    except Exception:
+        is_bot = False
+    try:
+        deleted = bool(getattr(user, "deleted", False))
+    except Exception:
+        deleted = False
+
+    return {
+        "id": uid,
+        "name": name,
+        "username": username,
+        "bot": is_bot,
+        "deleted": deleted,
+        "input_user": None,
+    }
+
+
+def _participant_user_id(participant):
+    try:
+        uid = int(getattr(participant, "user_id", 0) or 0)
+        if uid:
+            return uid
+    except Exception:
+        pass
+    try:
+        peer = getattr(participant, "peer", None)
+        if peer is not None:
+            uid = int(getattr(peer, "user_id", 0) or 0)
+            if uid:
+                return uid
+    except Exception:
+        pass
+    return 0
+
+
+def _collect_from_full(full, controller):
+    if full is None:
+        return []
+    participants = getattr(full, "participants", None)
+    items = getattr(participants, "participants", None) if participants is not None else None
+
+    result = []
+    seen = set()
+    for participant in _to_py_list(items):
+        uid = _participant_user_id(participant)
+        if not uid or uid in seen:
+            continue
+        seen.add(uid)
+        try:
+            user = controller.getUser(uid)
+        except Exception:
+            user = None
+        info = _user_info(user, uid)
+        if info is not None:
+            if user is not None:
+                try:
+                    info["input_user"] = controller.getInputUser(user)
+                except Exception as e:
+                    _log("[tagall] getInputUser error: %s" % e)
+            result.append(info)
+        if len(result) >= MAX_PARTICIPANTS:
+            break
+    return result
+
+
+def _get_cached_full(controller, chat_id):
+    try:
+        getter = getattr(controller, "getChatFull", None)
+        if getter is not None:
+            full = getter(chat_id)
+            if full is not None:
+                return full
+    except Exception:
+        pass
+    for field in ("chatFull", "loadedFullChats", "fullChats"):
+        try:
+            store = getattr(controller, field, None)
+            if store is not None:
+                value = store.get(chat_id)
+                if value is not None:
+                    return value
+        except Exception:
+            continue
+    return None
+
+
+def _start_chat_load(controller, chat_id):
+    try:
+        from java.util.concurrent import CountDownLatch
+
+        loader = getattr(controller, "loadChatInfo", None)
+        if loader is None:
+            return None
+        latch = CountDownLatch(1)
+        for args in (
+            (chat_id, latch, True, False),
+            (chat_id, latch, True),
+        ):
+            try:
+                loader(*args)
+                return latch
+            except TypeError:
+                continue
+            except Exception as e:
+                _log("[tagall] loadChatInfo error: %s" % e)
+                return None
+    except Exception as e:
+        _log("[tagall] loadChatInfo init error: %s" % e)
+    return None
+
+
+def _wait_latch(latch, timeout):
+    if latch is None:
+        return
+    try:
+        from java.util.concurrent import TimeUnit
+
+        getattr(latch, "await")(timeout, TimeUnit.SECONDS)
+    except Exception:
+        try:
+            getattr(latch, "await")()
+        except Exception:
+            pass
+
+
+def _is_channel_chat(chat):
+    try:
+        from org.telegram.messenger import ChatObject
+
+        return bool(ChatObject.isChannel(chat))
+    except Exception:
+        return bool(
+            getattr(chat, "megagroup", False)
+            or getattr(chat, "broadcast", False)
+            or getattr(chat, "gigagroup", False)
+        )
+
+
+def _is_group_chat(chat):
+    if chat is None:
+        return False
+    if not _is_channel_chat(chat):
+        return True
+    return bool(
+        getattr(chat, "megagroup", False)
+        or getattr(chat, "gigagroup", False)
+    )
+
+
+def _peer_ids(peer):
+    result = []
+    for attr in ("channel_id", "chat_id", "user_id"):
+        try:
+            value = int(getattr(peer, attr, 0) or 0)
+        except Exception:
+            value = 0
+        if value and value not in result:
+            result.append(value)
+
+    try:
+        value = int(peer)
+    except Exception:
+        value = 0
+    if value:
+        candidate = abs(value)
+        if candidate not in result:
+            result.append(candidate)
+        if candidate > 1000000000000:
+            short = candidate - 1000000000000
+            if short and short not in result:
+                result.append(short)
+    return result
+
+
+def _resolve_chat(get_messages_controller, account, peer):
+    controller = get_messages_controller(account)
+    if controller is None:
+        return None, None
+    for chat_id in _peer_ids(peer):
+        try:
+            chat = controller.getChat(chat_id)
+        except Exception:
+            chat = None
+        if chat is not None:
+            return chat, controller
+    return None, controller
+
+
+def _self_user_id(account):
+    try:
+        from org.telegram.messenger import UserConfig
+
+        return int(UserConfig.getInstance(account).getClientUserId())
+    except Exception:
+        return 0
+
+
+def _filter_users(users, self_id):
+    result = []
+    seen = set()
+    for info in users:
+        uid = info.get("id", 0)
+        if not uid or uid in seen:
+            continue
+        if self_id and uid == self_id:
+            continue
+        if info.get("deleted") or info.get("bot"):
+            continue
+        seen.add(uid)
+        result.append(info)
+    return result
+
+
+def _html_escape(text):
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+
+
+def _mention_label(info, html=False):
+    username = info.get("username")
+    if username:
+        return "@" + username, 0
+    name = info.get("name") or "Участник"
+    if html:
+        return '<a href="tg://user?id=%d">%s</a>' % (
+            int(info.get("id", 0)),
+            _html_escape(name),
+        ), 0
+    return name, int(info.get("id", 0))
+
+
+def _build_chunks(users, header, html=False):
+    header = _fit_u16((header or "").strip(), 1000)
+    chunks = []
+    current = (header + "\n") if header else ""
+    current_len = _u16len(current)
+    current_specs = []
+    count = 0
+
+    for info in users:
+        label, uid = _mention_label(info, html)
+        label = " ".join(label.split())
+        if not label:
+            continue
+        sep = " " if count else ""
+        add_text = sep + label
+        add_len = _u16len(add_text)
+
+        if count and (
+            count >= MAX_MENTIONS_PER_MESSAGE
+            or current_len + add_len > MAX_CHUNK_U16
+        ):
+            chunks.append((current, current_specs))
+            current = label
+            current_len = _u16len(label)
+            current_specs = [(0, _u16len(label), uid)]
+            count = 1
+            continue
+
+        offset = current_len + _u16len(sep)
+        length = _u16len(label)
+        current += add_text
+        current_len += add_len
+        current_specs.append((offset, length, uid))
+        count += 1
+
+    if current.strip() and count:
+        chunks.append((current, current_specs))
+    return chunks
+
+
+def _java_entities(specs, input_users):
+    mention_specs = [spec for spec in specs if spec[2]]
+    if not mention_specs:
+        return []
+
+    try:
+        from org.telegram.tgnet import TLRPC
+
+        mention_name_class = getattr(
+            TLRPC, "TL_inputMessageEntityMentionName", None
+        )
+    except Exception as e:
+        _log("[tagall] TLRPC import error: %s" % e)
+        return None
+    if mention_name_class is None:
+        _log("[tagall] TL_inputMessageEntityMentionName not found")
+        return None
+
+    entities = []
+    for offset, length, uid in mention_specs:
+        input_user = input_users.get(uid)
+        if input_user is None:
+            _log("[tagall] no InputUser for %s" % uid)
+            return None
+        try:
+            if "Empty" in str(input_user.getClass().getSimpleName()):
+                _log("[tagall] empty InputUser for %s" % uid)
+                return None
+        except Exception:
+            pass
+        try:
+            entity = mention_name_class()
+            entity.offset = int(offset)
+            entity.length = int(length)
+            entity.user_id = input_user
+            entities.append(entity)
+        except Exception as e:
+            _log("[tagall] entity build error: %s" % e)
+            return None
+    return entities
+
+
+def _extract_send_kwargs(params):
+    kwargs = {}
+    for key in ("replyToMsg", "replyToTopMsg", "replyQuote"):
+        try:
+            value = getattr(params, key, None)
+            if value is not None:
+                kwargs[key] = value
+        except Exception:
+            pass
+    try:
+        if not getattr(params, "notify", True):
+            kwargs["notify"] = False
+    except Exception:
+        pass
+    return kwargs
+
+
+class TagAllPlugin(BasePlugin):
+    def on_plugin_load(self):
+        self.add_on_send_message_hook()
+
+    def on_send_message_hook(self, account, params):
+        message = getattr(params, "message", None)
+        if not isinstance(message, str):
+            return HookResult()
+        parts = message.strip().split(maxsplit=1)
+        if not parts or parts[0].lower() != ".tagall":
+            return HookResult()
+
+        header = parts[1].strip() if len(parts) > 1 else DEFAULT_HEADER
+        threading.Thread(
+            target=self._worker,
+            args=(
+                account,
+                getattr(params, "peer", None),
+                header,
+                _extract_send_kwargs(params),
+            ),
+            daemon=True,
+        ).start()
+        return HookResult(strategy=HookStrategy.CANCEL)
+
+    def _ui_call(self, run_on_ui_thread, func, timeout=6.0):
+        done = threading.Event()
+        holder = {}
+
+        def wrapper():
+            try:
+                holder["value"] = func()
+            except Exception as e:
+                holder["error"] = e
+            finally:
+                done.set()
+
+        run_on_ui_thread(wrapper)
+        done.wait(timeout)
+        if "error" in holder:
+            raise holder["error"]
+        return holder.get("value")
+
+    def _fetch_group_users(self, account, peer, run_on_ui_thread):
+        from client_utils import get_messages_controller
+
+        chat, controller = self._ui_call(
+            run_on_ui_thread,
+            lambda: _resolve_chat(get_messages_controller, account, peer),
+        )
+        if chat is None or not _is_group_chat(chat):
+            return chat, []
+
+        users = self._ui_call(
+            run_on_ui_thread,
+            lambda: _collect_from_full(
+                _get_cached_full(controller, chat.id), controller
+            ),
+        )
+
+        if not users or _is_channel_chat(chat):
+            latch = self._ui_call(
+                run_on_ui_thread,
+                lambda: _start_chat_load(controller, chat.id),
+            )
+            if latch is not None:
+                _wait_latch(latch, CHAT_LOAD_TIMEOUT)
+                loaded_users = self._ui_call(
+                    run_on_ui_thread,
+                    lambda: _collect_from_full(
+                        _get_cached_full(controller, chat.id), controller
+                    ),
+                )
+                if loaded_users:
+                    users = loaded_users
+
+        return chat, _filter_users(users, _self_user_id(account))
+
+    def _send_notice(self, account, peer, text):
+        from client_utils import send_message
+
+        try:
+            send_message({"peer": peer, "message": text}, account=account)
+        except Exception as e:
+            _log("[tagall] send_notice error: %s" % e)
+
+    def _worker(self, account, peer, header, send_kwargs):
+        from android_utils import run_on_ui_thread
+        from client_utils import send_message
+
+        try:
+            chat, users = self._fetch_group_users(
+                account, peer, run_on_ui_thread
+            )
+            if chat is None or not _is_group_chat(chat):
+                self._send_notice(account, peer, MSG_NOT_GROUP)
+                return
+            if not users:
+                self._send_notice(account, peer, MSG_NO_MEMBERS)
+                return
+
+            chunks = _build_chunks(users, header)
+            if not chunks:
+                self._send_notice(account, peer, MSG_NO_MEMBERS)
+                return
+
+            input_users = {
+                info["id"]: info.get("input_user") for info in users
+            }
+            prepared = []
+            for text, specs in chunks:
+                entities = _java_entities(specs, input_users)
+                if entities is None:
+                    self._send_html_fallback(
+                        account, peer, users, header, send_kwargs
+                    )
+                    return
+                prepared.append((text, entities))
+
+            for index, (text, entities) in enumerate(prepared):
+                if index:
+                    time.sleep(SEND_DELAY)
+                payload = {"peer": peer, "message": text}
+                payload.update(send_kwargs)
+                if entities:
+                    payload["entities"] = entities
+                try:
+                    send_message(payload, account=account)
+                except Exception as e:
+                    _log("[tagall] send_message error: %s" % e)
+        except Exception as e:
+            _log("[tagall] error: %s" % e)
+            self._send_notice(account, peer, "❌ Error: %s" % e)
+
+    def _send_html_fallback(self, account, peer, users, header, send_kwargs):
+        from client_utils import send_message
+
+        chunks = _build_chunks(users, header, html=True)
+        for index, (text, _) in enumerate(chunks):
+            if index:
+                time.sleep(SEND_DELAY)
+            payload = {"peer": peer, "message": text}
+            payload.update(send_kwargs)
+            try:
+                send_message(payload, parse_mode="HTML", account=account)
+            except Exception as e:
+                _log("[tagall] fallback html error: %s" % e)
