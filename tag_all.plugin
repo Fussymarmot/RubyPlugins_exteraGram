@@ -7,7 +7,7 @@ __id__ = "tag_all"
 __name__ = "Tag All"
 __description__ = "Command .tagall [text] — mention everyone in the group."
 __author__ = "@pussymamont"
-__version__ = "1.8.2"
+__version__ = "1.0.0
 __min_version__ = "13.1.1"
 __icon__ = "RubyPlugins/2"
 
