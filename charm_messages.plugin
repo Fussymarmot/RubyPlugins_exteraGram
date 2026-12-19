@@ -1,8 +1,10 @@
 __id__ = "charm_messages"
 __name__ = "Charm Messages"
-__description__ = "Designing outgoing messages: animations and text effects."
+__description__ = (
+    "Styling for outgoing messages: animations and text effects."
+)
 __author__ = "@pussymamont"
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 __min_version__ = "13.1.1"
 __icon__ = "RubyPlugins/1"
 
@@ -26,7 +28,6 @@ STRINGS = {
             ("reverse", "Реверс", "Переворачивает порядок символов в сообщении"),
         ),
         "STYLE_LABELS": [
-            "Без оформления",
             "Печать (анимация)",
             "Сердечки (анимация)",
             "Точки (анимация)",
@@ -41,23 +42,27 @@ STRINGS = {
         ],
         "U": {
             "header": "Оформление сообщений",
-            "lang_sub": "Применится после повторного входа в настройки",
-            "auto_text": "Включить оформление",
-            "auto_sub": "Применять ко всем исходящим",
+            "general": "Основное",
+            "extra": "Дополнительно",
+            "auto_text": "Оформлять сообщения",
+            "auto_sub": "Применять выбранный стиль к исходящим. Ссылки и форматирование не меняются, оформляется остальной текст",
             "style_text": "Стиль",
             "speed_text": "Скорость анимации",
             "speed_items": ["Быстро", "Обычно", "Медленно"],
             "menu_text": "Пункт в меню чата",
             "menu_sub": "Быстрый вход в настройки",
             "menu_item_sub": "Настройки оформления",
-            "guide_divider": "Список стилей",
+            "lang_text": "Язык",
+            "lang_items": ["Авто", "Русский", "English"],
+            "guide_divider": "Справка",
+            "preview_sample": "Привет, как дела?",
+            "close": "Закрыть",
             "anim_title": "Анимации",
             "anim_sub": "Сообщение меняется на глазах",
             "cute_title": "Милые стили",
             "cute_sub": "Сердечки, звёзды, каомодзи",
             "fx_title": "Эффекты",
             "fx_sub": "Пикми, широкий текст, zalgo",
-            "footer": "Charm Messages v1.4.0",
         },
     },
     "en": {
@@ -79,7 +84,6 @@ STRINGS = {
             ("reverse", "Reverse", "Reverses the character order of a message"),
         ),
         "STYLE_LABELS": [
-            "No styling",
             "Typing (animation)",
             "Hearts (animation)",
             "Dots (animation)",
@@ -94,23 +98,27 @@ STRINGS = {
         ],
         "U": {
             "header": "Message styling",
-            "lang_sub": "Applies after reopening settings",
-            "auto_text": "Enable styling",
-            "auto_sub": "Apply to all outgoing messages",
+            "general": "General",
+            "extra": "Extra",
+            "auto_text": "Style messages",
+            "auto_sub": "Apply the selected style to outgoing messages. Links and formatting stay intact, the rest of the text is styled",
             "style_text": "Style",
             "speed_text": "Animation speed",
             "speed_items": ["Fast", "Normal", "Slow"],
             "menu_text": "Chat menu shortcut",
             "menu_sub": "Quick access to settings",
             "menu_item_sub": "Styling settings",
-            "guide_divider": "Style guide",
+            "lang_text": "Language",
+            "lang_items": ["Auto", "Русский", "English"],
+            "guide_divider": "Guide",
+            "preview_sample": "Hello, how are you?",
+            "close": "Close",
             "anim_title": "Animations",
             "anim_sub": "The message changes live",
             "cute_title": "Cute styles",
             "cute_sub": "Hearts, stars, kaomoji",
             "fx_title": "Effects",
             "fx_sub": "Pick-me, wide text, zalgo",
-            "footer": "Charm Messages v1.4.0",
         },
     },
 }
@@ -119,7 +127,9 @@ ANIMATION_INFO = STRINGS["ru"]["ANIMATION_INFO"]
 CUTE_INFO = STRINGS["ru"]["CUTE_INFO"]
 EFFECT_INFO = STRINGS["ru"]["EFFECT_INFO"]
 
+import bisect
 import random
+import re
 import threading
 import time
 
@@ -145,7 +155,12 @@ MENU_ITEM_ID = "charm_messages_settings"
 
 ANIMATION_KEYS = tuple(key for key, _, _ in ANIMATION_INFO)
 ALL_INFO = ANIMATION_INFO + CUTE_INFO + EFFECT_INFO
-STYLE_KEYS = [""] + [key for key, _, _ in ALL_INFO]
+STYLE_KEYS = [key for key, _, _ in ALL_INFO]
+
+TOKEN_RE = re.compile(r"(?:https?://|www\.|t\.me/)\S+|@\w{3,}|#\w{2,}|`[^`\n]+`", re.I)
+
+WRAP_STYLES = ("cute", "kawaii", "stars", "pickme")
+CHAR_STYLES = ("wide", "smallcaps", "zalgo", "reverse")
 
 SMALL_CAPS = {
     "a": "ᴀ", "b": "ʙ", "c": "ᴄ", "d": "ᴅ", "e": "ᴇ", "f": "ꜰ", "g": "ɢ",
@@ -167,6 +182,16 @@ ZALGO_DOWN = (
 ZALGO_MID = ("\u0315", "\u031b", "\u0334", "\u0335", "\u0337", "\u0338")
 ZALGO_STRIKE = ("\u0334", "\u0335", "\u0336", "\u0337", "\u0338")
 ZALGO_MODES = ("chaos", "rise", "drown", "strike")
+
+
+def detect_app_lang():
+    try:
+        from org.telegram.messenger import LocaleController
+
+        code = str(LocaleController.getInstance().getCurrentLocale().getLanguage())
+        return "ru" if code.lower().startswith("ru") else "en"
+    except Exception:
+        return "en"
 
 
 def _fit(text, limit=4000):
@@ -342,6 +367,130 @@ STATIC_STYLES = {
     "reverse": style_reverse,
 }
 
+
+def render_static(style, text, english=False):
+    if style == "pickme":
+        return style_pickme(text, english=english)
+    return _fit(STATIC_STYLES[style](text))
+
+
+
+def _entity_items(params):
+    value = getattr(params, "entities", None)
+    if value is None:
+        return []
+    try:
+        return list(value)
+    except Exception:
+        pass
+    try:
+        return [value.get(i) for i in range(int(value.size()))]
+    except Exception:
+        pass
+    try:
+        return None if len(value) > 0 else []
+    except Exception:
+        return []  # как раньше: если определить не удалось, считаем, что форматирования нет
+
+
+def _u16_offsets(text):
+    offs = [0]
+    total = 0
+    for ch in text:
+        total += 2 if ord(ch) > 0xFFFF else 1
+        offs.append(total)
+    return offs
+
+
+def _protected_blocks(text, specs, offs):
+    ranges = []
+    for off, length in specs:
+        start = bisect.bisect_left(offs, off)
+        end = bisect.bisect_left(offs, off + length)
+        if end > start:
+            ranges.append((start, end))
+    for m in TOKEN_RE.finditer(text):
+        ranges.append((m.start(), m.end()))
+    ranges.sort()
+    merged = []
+    for start, end in ranges:
+        if merged and start < merged[-1][1]:
+            if end > merged[-1][1]:
+                merged[-1] = (merged[-1][0], end)
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _wrap_parts(style, text, english):
+    sentinel = "".join("\n" if ch == "\n" else "\u0000" for ch in text)
+    out = render_static(style, sentinel, english)
+    index = out.find(sentinel)
+    if index < 0:
+        return None
+    return out[:index], out[index + len(sentinel):]
+
+
+def _style_segment(func, segment):
+    match = re.match(r"^(\s*)(.*?)(\s*)$", segment, re.S)
+    lead, core, trail = match.group(1), match.group(2), match.group(3)
+    return lead + (func(core) if core else "") + trail
+
+
+def style_text(style, text, specs, english=False):
+    offs = _u16_offsets(text)
+    blocks = _protected_blocks(text, specs, offs)
+
+    if not blocks:
+        if specs:
+            return None
+        return render_static(style, text, english), []
+
+    if style in WRAP_STYLES:
+        parts = _wrap_parts(style, text, english)
+        if parts is None:
+            return None
+        prefix, suffix = parts
+        result = prefix + text + suffix
+        shift = _u16len(prefix)
+        new_offsets = [off + shift for off, _ in specs]
+    elif style in CHAR_STYLES:
+        func = STATIC_STYLES[style]
+        out = []
+        current = 0
+        mapping = []
+        pos = 0
+        for start, end in blocks:
+            segment = text[pos:start]
+            if segment:
+                styled = _style_segment(func, segment)
+                out.append(styled)
+                current += _u16len(styled)
+            mapping.append((offs[start], offs[end], current))
+            out.append(text[start:end])
+            current += offs[end] - offs[start]
+            pos = end
+        tail = text[pos:]
+        if tail:
+            out.append(_style_segment(func, tail))
+        result = "".join(out)
+
+        new_offsets = []
+        for off, length in specs:
+            for old_start, old_end, new_start in mapping:
+                if old_start <= off and off + length <= old_end:
+                    new_offsets.append(new_start + off - old_start)
+                    break
+            else:
+                return None
+    else:
+        return None
+
+    if _u16len(result) > 4000:
+        return None
+    return result, new_offsets
+
+
 def _type_frames(text):
     total = len(text)
     steps = min(10, max(4, total))
@@ -365,19 +514,11 @@ def build_animation(preset, text):
     if preset == "hearts":
         return [
             "%s %s %s" % (h, text, h)
-            for h in ("🤍", "💗", "💖", "💘", "💝", "❤️")
+            for h in ("🤍", "💗", "💖", "💘", "💝", "❤️", "💕", "❤️‍🔥")
         ] + [text]
     if preset == "dots":
         return ["⏳ " + text + "." * i for i in range(0, 4)] + [text]
     return _type_frames(text)
-
-
-def _clear_entities(params):
-    try:
-        if getattr(params, "entities", None) is not None:
-            params.entities = None
-    except Exception:
-        pass
 
 
 class _Animation:
@@ -421,7 +562,7 @@ class CharmMessagesPlugin(BasePlugin):
             self._sync_chat_menu()
         except Exception as e:
             log("[charm_messages] optional chat menu unavailable: %s" % e)
-        self.log("Charm Messages loaded")
+        log("[charm_messages] loaded")
 
     def on_plugin_unload(self):
         self._unloaded = True
@@ -445,35 +586,35 @@ class CharmMessagesPlugin(BasePlugin):
         self._observed.clear()
         self._remove_chat_menu()
 
+    def _lang_code(self):
+        try:
+            mode = int(self.get_setting("lang_mode", 0))
+        except Exception:
+            mode = 0
+        if mode == 1:
+            return "ru"
+        if mode == 2:
+            return "en"
+        return detect_app_lang()
 
     def _lang(self):
-        try:
-            index = int(self.get_setting("lang", 0))
-        except Exception:
-            index = 0
-        return STRINGS["en" if index == 1 else "ru"]
+        return STRINGS[self._lang_code()]
+
 
     def create_settings(self):
         L = self._lang()
         U = L["U"]
         return [
             Header(text=U["header"]),
-            Selector(
-                key="lang",
-                text="Язык / Language",
-                default=0,
-                items=["Русский", "English"],
-                icon="msg_language",
-            ),
             Switch(
-                key="auto_apply",
+                key="styling_on",
                 text=U["auto_text"],
-                default=True,
+                default=False,
                 subtext=U["auto_sub"],
                 icon="msg_settings",
             ),
             Selector(
-                key="style",
+                key="style_id",
                 text=U["style_text"],
                 default=0,
                 items=list(L["STYLE_LABELS"]),
@@ -486,6 +627,8 @@ class CharmMessagesPlugin(BasePlugin):
                 items=list(U["speed_items"]),
                 icon="msg_settings",
             ),
+            Divider(),
+            Header(text=U["extra"]),
             Switch(
                 key="chat_menu",
                 text=U["menu_text"],
@@ -493,6 +636,13 @@ class CharmMessagesPlugin(BasePlugin):
                 subtext=U["menu_sub"],
                 icon="msg_settings",
                 on_change=self._on_chat_menu_toggle,
+            ),
+            Selector(
+                key="lang_mode",
+                text=U["lang_text"],
+                default=0,
+                items=list(U["lang_items"]),
+                icon="msg_language",
             ),
             Divider(text=U["guide_divider"]),
             Text(
@@ -513,30 +663,81 @@ class CharmMessagesPlugin(BasePlugin):
                 icon="msg_list",
                 create_sub_fragment=self._effects_page,
             ),
-            Divider(text=U["footer"]),
         ]
 
-    def _info_page(self, title, items):
-        result = [Header(text=title)]
-        for _, label, description in items:
-            result.append(Text(text=label, subtext=description, icon="msg_text"))
+    def _group_page(self, group, title_key):
+        L = self._lang()
+        result = [Header(text=L["U"][title_key])]
+        for key, label, description in L[group]:
+            result.append(
+                Text(
+                    text=label,
+                    subtext=description,
+                    icon="msg_text",
+                    on_click=lambda view=None, k=key: self._show_style(view, k),
+                )
+            )
         return result
 
     def _animations_page(self):
-        L = self._lang()
-        return self._info_page(L["U"]["anim_title"], L["ANIMATION_INFO"])
+        return self._group_page("ANIMATION_INFO", "anim_title")
 
     def _cute_page(self):
-        L = self._lang()
-        return self._info_page(L["U"]["cute_title"], L["CUTE_INFO"])
+        return self._group_page("CUTE_INFO", "cute_title")
 
     def _effects_page(self):
+        return self._group_page("EFFECT_INFO", "fx_title")
+
+    def _style_info(self, key):
         L = self._lang()
-        return self._info_page(L["U"]["fx_title"], L["EFFECT_INFO"])
+        english = self._lang_code() == "en"
+        sample = L["U"]["preview_sample"]
+        label, description = key, ""
+        for group in ("ANIMATION_INFO", "CUTE_INFO", "EFFECT_INFO"):
+            for k, lbl, desc in L[group]:
+                if k == key:
+                    label, description = lbl, desc
+        message = description
+        try:
+            if key in ANIMATION_KEYS:
+                frames = _dedupe(build_animation(key, sample))
+                message += "\n\n" + "\n".join(frames[:4]) + "\n…"
+            else:
+                message += "\n\n" + render_static(key, sample, english)
+        except Exception as e:
+            log("[charm_messages] example error: %s" % e)
+        return label, message
+
+    def _show_style(self, view, key):
+        U = self._lang()["U"]
+        try:
+            from ui.alert import AlertDialogBuilder
+
+            context = None
+            try:
+                context = view.getContext()
+            except Exception:
+                pass
+            if context is None:
+                from client_utils import get_last_fragment
+
+                fragment = get_last_fragment()
+                context = fragment.getParentActivity() if fragment else None
+            if context is None:
+                raise RuntimeError("no context")
+
+            title, message = self._style_info(key)
+            builder = AlertDialogBuilder(context)
+            builder.set_title(title)
+            builder.set_message(message)
+            builder.set_positive_button(U["close"], lambda bld, which: bld.dismiss())
+            builder.show()
+        except Exception as e:
+            log("[charm_messages] info dialog error: %s" % e)
 
     def _selected_style(self):
         try:
-            index = int(self.get_setting("style", 0))
+            index = int(self.get_setting("style_id", 0))
         except Exception:
             index = 0
         if 0 <= index < len(STYLE_KEYS):
@@ -551,6 +752,7 @@ class CharmMessagesPlugin(BasePlugin):
         if 0 <= index < len(SPEEDS):
             return SPEEDS[index] / 1000.0
         return SPEEDS[1] / 1000.0
+
 
     def _on_chat_menu_toggle(self, value):
         try:
@@ -620,7 +822,14 @@ class CharmMessagesPlugin(BasePlugin):
         return True
 
     def on_send_message_hook(self, account, params):
-        if not self.get_setting("auto_apply", True):
+        try:
+            return self._process_message(account, params)
+        except Exception as e:
+            log("[charm_messages] hook error: %r" % e)
+            return HookResult()
+
+    def _process_message(self, account, params):
+        if not self.get_setting("styling_on", False):
             return HookResult()
 
         raw = getattr(params, "message", None)
@@ -644,20 +853,44 @@ class CharmMessagesPlugin(BasePlugin):
         if _u16len(text) > MAX_TEXT:
             return HookResult()
 
+        entities = _entity_items(params)
+        if entities is None:
+            log("[charm_messages] entities unreadable, message left as is")
+            return HookResult()
+
         if style in ANIMATION_KEYS:
-            if len(text) > ANIM_MAX:
+            if entities or len(text) > ANIM_MAX:
                 return HookResult()
             return self._start_animation(account, params, style, text)
 
-        if style == "pickme":
-            try:
-                english = int(self.get_setting("lang", 0)) == 1
-            except Exception:
-                english = False
-            params.message = style_pickme(text, english=english)
-        else:
-            params.message = _fit(STATIC_STYLES[style](text))
-        _clear_entities(params)
+        if entities and raw != text:
+            return HookResult()
+
+        try:
+            specs = [(int(e.offset), int(e.length)) for e in entities]
+            result = style_text(style, text, specs, english=self._lang_code() == "en")
+        except Exception as e:
+            log("[charm_messages] style error: %r" % e)
+            return HookResult()
+        if result is None:
+            log("[charm_messages] style skipped (entities=%d)" % len(entities))
+            return HookResult()
+        new_text, new_offsets = result
+
+        original = [e.offset for e in entities]
+        try:
+            for entity, offset in zip(entities, new_offsets):
+                entity.offset = int(offset)
+        except Exception as e:
+            log("[charm_messages] entity shift error: %s" % e)
+            for entity, offset in zip(entities, original):
+                try:
+                    entity.offset = offset
+                except Exception:
+                    pass
+            return HookResult()
+
+        params.message = new_text
         return HookResult(strategy=HookStrategy.MODIFY, params=params)
 
     def _start_animation(self, account, params, preset, body):

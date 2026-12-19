@@ -2,23 +2,80 @@ import threading
 import time
 
 from base_plugin import BasePlugin, HookResult, HookStrategy
+from ui.settings import Header, Switch, Selector, Input, Divider
 
 __id__ = "tag_all"
 __name__ = "Tag All"
-__description__ = "Command .tagall [text] — mention everyone in the group."
+__description__ = (
+    "Command .tagall [text] — mention everyone in the group. "
+    "Header, mention format, exclusions and delay are configurable."
+)
 __author__ = "@pussymamont"
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 __min_version__ = "13.1.1"
 __icon__ = "RubyPlugins/2"
 
 DEFAULT_HEADER = "📢"
-MSG_NOT_GROUP = "❌ Team.tagall only works in groups"
-MSG_NO_MEMBERS = "❌ We couldn’t find any participants to mention."
-MAX_PARTICIPANTS = 1000
-MAX_MENTIONS_PER_MESSAGE = 90
+DEFAULT_PER_MESSAGE = 90
+DEFAULT_DELAY = 0.7
+DEFAULT_MAX_USERS = 1000
 MAX_CHUNK_U16 = 3500
 CHAT_LOAD_TIMEOUT = 2
-SEND_DELAY = 0.7
+
+I18N = {
+    "ru": {
+        "not_group": "❌ .tagall работает только в группах",
+        "no_members": "❌ Не удалось найти участников для упоминания",
+        "error": "❌ Ошибка: %s",
+        "member": "Участник",
+        "s_message": "Сообщение",
+        "s_lang": "Язык",
+        "s_lang_items": ["Авто", "Русский", "English"],
+        "s_header": "Заголовок по умолчанию",
+        "s_header_sub": "Текст над упоминаниями для .tagall без текста. Пусто — без заголовка. "
+                        "{count} — число участников",
+        "s_mentions": "Упоминания",
+        "s_style": "Формат упоминания",
+        "s_style_items": ["@username, если есть", "Всегда имя (ссылка на профиль)"],
+        "s_skip_bots": "Пропускать ботов",
+        "s_excluded": "Исключить участников",
+        "s_excluded_sub": "@username или ID через запятую",
+        "s_sending": "Отправка",
+        "s_per_msg": "Упоминаний в одном сообщении",
+        "s_per_msg_sub": "От 10 до 100 (лимит Telegram — 100)",
+        "s_delay": "Пауза между сообщениями, сек",
+        "s_max": "Максимум участников",
+        "s_max_sub": "Защита от слишком больших групп",
+        "s_notices": "Ошибки отправлять в чат",
+        "s_notices_sub": "Выключено: ошибки видны только вам во всплывающем уведомлении",
+    },
+    "en": {
+        "not_group": "❌ .tagall only works in groups",
+        "no_members": "❌ Could not find any participants to mention",
+        "error": "❌ Error: %s",
+        "member": "Member",
+        "s_message": "Message",
+        "s_lang": "Language",
+        "s_lang_items": ["Auto", "Русский", "English"],
+        "s_header": "Default header",
+        "s_header_sub": "Text above the mentions for .tagall without text. Empty — no header. "
+                        "{count} — number of members",
+        "s_mentions": "Mentions",
+        "s_style": "Mention format",
+        "s_style_items": ["@username if available", "Always name (profile link)"],
+        "s_skip_bots": "Skip bots",
+        "s_excluded": "Excluded members",
+        "s_excluded_sub": "@username or ID, comma-separated",
+        "s_sending": "Sending",
+        "s_per_msg": "Mentions per message",
+        "s_per_msg_sub": "10 to 100 (Telegram limit is 100)",
+        "s_delay": "Delay between messages, sec",
+        "s_max": "Maximum members",
+        "s_max_sub": "Protection against huge groups",
+        "s_notices": "Send errors to the chat",
+        "s_notices_sub": "Off: errors are shown only to you as a popup notification",
+    },
+}
 
 
 def _log(message):
@@ -28,6 +85,17 @@ def _log(message):
         log(message)
     except Exception:
         pass
+
+
+def detect_app_lang():
+    """Язык приложения (LocaleController), при сбое — английский."""
+    try:
+        from org.telegram.messenger import LocaleController
+
+        code = str(LocaleController.getInstance().getCurrentLocale().getLanguage())
+        return "ru" if code.lower().startswith("ru") else "en"
+    except Exception:
+        return "en"
 
 
 def _fit_u16(text, limit):
@@ -94,7 +162,7 @@ def _user_info(user, uid):
     if user is None:
         return {
             "id": uid,
-            "name": "Участник",
+            "name": None,
             "username": None,
             "bot": False,
             "deleted": False,
@@ -111,9 +179,7 @@ def _user_info(user, uid):
     last = text_field("last_name")
     username = _pick_username(user)
     name = " ".join(part for part in (first, last) if part)
-    name = " ".join(name.split()) if name else (
-        ("@" + username) if username else "Участник"
-    )
+    name = " ".join(name.split()) if name else (("@" + username) if username else None)
 
     try:
         is_bot = bool(getattr(user, "bot", False))
@@ -152,7 +218,7 @@ def _participant_user_id(participant):
     return 0
 
 
-def _collect_from_full(full, controller):
+def _collect_from_full(full, controller, limit):
     if full is None:
         return []
     participants = getattr(full, "participants", None)
@@ -177,7 +243,7 @@ def _collect_from_full(full, controller):
                 except Exception as e:
                     _log("[tagall] getInputUser error: %s" % e)
             result.append(info)
-        if len(result) >= MAX_PARTICIPANTS:
+        if len(result) >= limit:
             break
     return result
 
@@ -314,7 +380,20 @@ def _self_user_id(account):
         return 0
 
 
-def _filter_users(users, self_id):
+def parse_excluded(raw):
+    ids, names = set(), set()
+    for token in str(raw or "").replace(",", " ").replace(";", " ").split():
+        token = token.strip().lstrip("@").lower()
+        if not token:
+            continue
+        if token.isdigit():
+            ids.add(int(token))
+        else:
+            names.add(token)
+    return ids, names
+
+
+def _filter_users(users, self_id, skip_bots=True, ex_ids=(), ex_names=()):
     result = []
     seen = set()
     for info in users:
@@ -323,7 +402,10 @@ def _filter_users(users, self_id):
             continue
         if self_id and uid == self_id:
             continue
-        if info.get("deleted") or info.get("bot"):
+        if info.get("deleted") or (skip_bots and info.get("bot")):
+            continue
+        uname = (info.get("username") or "").lower()
+        if uid in ex_ids or (uname and uname in ex_names):
             continue
         seen.add(uid)
         result.append(info)
@@ -339,11 +421,11 @@ def _html_escape(text):
     )
 
 
-def _mention_label(info, html=False):
+def _mention_label(info, html, member_word, always_name):
     username = info.get("username")
-    if username:
+    if username and not always_name:
         return "@" + username, 0
-    name = info.get("name") or "Участник"
+    name = info.get("name") or member_word
     if html:
         return '<a href="tg://user?id=%d">%s</a>' % (
             int(info.get("id", 0)),
@@ -352,7 +434,8 @@ def _mention_label(info, html=False):
     return name, int(info.get("id", 0))
 
 
-def _build_chunks(users, header, html=False):
+def _build_chunks(users, header, html=False, per_message=DEFAULT_PER_MESSAGE,
+                  member_word="Member", always_name=False):
     header = _fit_u16((header or "").strip(), 1000)
     chunks = []
     current = (header + "\n") if header else ""
@@ -361,7 +444,7 @@ def _build_chunks(users, header, html=False):
     count = 0
 
     for info in users:
-        label, uid = _mention_label(info, html)
+        label, uid = _mention_label(info, html, member_word, always_name)
         label = " ".join(label.split())
         if not label:
             continue
@@ -370,7 +453,7 @@ def _build_chunks(users, header, html=False):
         add_len = _u16len(add_text)
 
         if count and (
-            count >= MAX_MENTIONS_PER_MESSAGE
+            count >= per_message
             or current_len + add_len > MAX_CHUNK_U16
         ):
             chunks.append((current, current_specs))
@@ -451,9 +534,73 @@ def _extract_send_kwargs(params):
     return kwargs
 
 
+
 class TagAllPlugin(BasePlugin):
     def on_plugin_load(self):
         self.add_on_send_message_hook()
+
+
+    def create_settings(self):
+        T = I18N[self._lang()]
+        return [
+            Header(text=T["s_message"]),
+            Selector(key="lang", text=T["s_lang"], default=0, items=T["s_lang_items"]),
+            Input(key="header", text=T["s_header"], default=DEFAULT_HEADER, subtext=T["s_header_sub"]),
+            Divider(),
+            Header(text=T["s_mentions"]),
+            Selector(key="mention_style", text=T["s_style"], default=0, items=T["s_style_items"]),
+            Switch(key="skip_bots", text=T["s_skip_bots"], default=True),
+            Input(key="excluded", text=T["s_excluded"], default="", subtext=T["s_excluded_sub"]),
+            Divider(),
+            Header(text=T["s_sending"]),
+            Input(key="per_message", text=T["s_per_msg"], default=str(DEFAULT_PER_MESSAGE),
+                  subtext=T["s_per_msg_sub"]),
+            Input(key="delay", text=T["s_delay"], default=str(DEFAULT_DELAY)),
+            Input(key="max_users", text=T["s_max"], default=str(DEFAULT_MAX_USERS),
+                  subtext=T["s_max_sub"]),
+            Switch(key="notices_in_chat", text=T["s_notices"], default=False,
+                   subtext=T["s_notices_sub"]),
+        ]
+
+    def _lang(self):
+        try:
+            v = int(self.get_setting("lang", 0))
+        except Exception:
+            v = 0
+        if v == 1:
+            return "ru"
+        if v == 2:
+            return "en"
+        return detect_app_lang()
+
+    def _num(self, key, default, lo, hi, cast=int):
+        try:
+            v = cast(str(self.get_setting(key, default)).strip().replace(",", "."))
+        except Exception:
+            v = default
+        return max(lo, min(hi, v))
+
+    def _read_cfg(self):
+        """Снимок настроек на момент команды — рабочий поток не зависит от последующих изменений."""
+        header = self.get_setting("header", DEFAULT_HEADER)
+        try:
+            style = int(self.get_setting("mention_style", 0))
+        except Exception:
+            style = 0
+        ex_ids, ex_names = parse_excluded(self.get_setting("excluded", ""))
+        return {
+            "lang": self._lang(),
+            "header": "" if header is None else str(header).strip(),
+            "always_name": style == 1,
+            "skip_bots": bool(self.get_setting("skip_bots", True)),
+            "ex_ids": ex_ids,
+            "ex_names": ex_names,
+            "per_message": self._num("per_message", DEFAULT_PER_MESSAGE, 10, 100),
+            "delay": self._num("delay", DEFAULT_DELAY, 0.0, 10.0, float),
+            "max_users": self._num("max_users", DEFAULT_MAX_USERS, 10, 10000),
+            "notices_in_chat": bool(self.get_setting("notices_in_chat", False)),
+        }
+
 
     def on_send_message_hook(self, account, params):
         message = getattr(params, "message", None)
@@ -463,18 +610,21 @@ class TagAllPlugin(BasePlugin):
         if not parts or parts[0].lower() != ".tagall":
             return HookResult()
 
-        header = parts[1].strip() if len(parts) > 1 else DEFAULT_HEADER
+        cfg = self._read_cfg()
+        if len(parts) > 1:
+            cfg["header"] = parts[1].strip()  # текст в команде важнее заголовка из настроек
         threading.Thread(
             target=self._worker,
             args=(
                 account,
                 getattr(params, "peer", None),
-                header,
+                cfg,
                 _extract_send_kwargs(params),
             ),
             daemon=True,
         ).start()
         return HookResult(strategy=HookStrategy.CANCEL)
+
 
     def _ui_call(self, run_on_ui_thread, func, timeout=6.0):
         done = threading.Event()
@@ -494,9 +644,10 @@ class TagAllPlugin(BasePlugin):
             raise holder["error"]
         return holder.get("value")
 
-    def _fetch_group_users(self, account, peer, run_on_ui_thread):
+    def _fetch_group_users(self, account, peer, run_on_ui_thread, cfg):
         from client_utils import get_messages_controller
 
+        limit = cfg["max_users"]
         chat, controller = self._ui_call(
             run_on_ui_thread,
             lambda: _resolve_chat(get_messages_controller, account, peer),
@@ -507,7 +658,7 @@ class TagAllPlugin(BasePlugin):
         users = self._ui_call(
             run_on_ui_thread,
             lambda: _collect_from_full(
-                _get_cached_full(controller, chat.id), controller
+                _get_cached_full(controller, chat.id), controller, limit
             ),
         )
 
@@ -521,58 +672,71 @@ class TagAllPlugin(BasePlugin):
                 loaded_users = self._ui_call(
                     run_on_ui_thread,
                     lambda: _collect_from_full(
-                        _get_cached_full(controller, chat.id), controller
+                        _get_cached_full(controller, chat.id), controller, limit
                     ),
                 )
                 if loaded_users:
                     users = loaded_users
 
-        return chat, _filter_users(users, _self_user_id(account))
+        return chat, _filter_users(
+            users, _self_user_id(account),
+            cfg["skip_bots"], cfg["ex_ids"], cfg["ex_names"],
+        )
 
-    def _send_notice(self, account, peer, text):
-        from client_utils import send_message
+    def _send_notice(self, account, peer, text, cfg):
+        if cfg["notices_in_chat"]:
+            from client_utils import send_message
 
+            try:
+                send_message({"peer": peer, "message": text}, account=account)
+            except Exception as e:
+                _log("[tagall] send_notice error: %s" % e)
+            return
         try:
-            send_message({"peer": peer, "message": text}, account=account)
-        except Exception as e:
-            _log("[tagall] send_notice error: %s" % e)
+            from ui.bulletin import BulletinHelper
 
-    def _worker(self, account, peer, header, send_kwargs):
+            BulletinHelper.show_error(text)  # сам переключается на UI-поток
+        except Exception as e:
+            _log("[tagall] bulletin error: %s | %s" % (e, text))
+
+
+    def _worker(self, account, peer, cfg, send_kwargs):
         from android_utils import run_on_ui_thread
         from client_utils import send_message
 
+        T = I18N[cfg["lang"]]
         try:
-            chat, users = self._fetch_group_users(
-                account, peer, run_on_ui_thread
-            )
+            chat, users = self._fetch_group_users(account, peer, run_on_ui_thread, cfg)
             if chat is None or not _is_group_chat(chat):
-                self._send_notice(account, peer, MSG_NOT_GROUP)
+                self._send_notice(account, peer, T["not_group"], cfg)
                 return
             if not users:
-                self._send_notice(account, peer, MSG_NO_MEMBERS)
+                self._send_notice(account, peer, T["no_members"], cfg)
                 return
 
-            chunks = _build_chunks(users, header)
+            header = cfg["header"].replace("{count}", str(len(users)))
+            build = dict(
+                per_message=cfg["per_message"],
+                member_word=T["member"],
+                always_name=cfg["always_name"],
+            )
+            chunks = _build_chunks(users, header, **build)
             if not chunks:
-                self._send_notice(account, peer, MSG_NO_MEMBERS)
+                self._send_notice(account, peer, T["no_members"], cfg)
                 return
 
-            input_users = {
-                info["id"]: info.get("input_user") for info in users
-            }
+            input_users = {info["id"]: info.get("input_user") for info in users}
             prepared = []
             for text, specs in chunks:
                 entities = _java_entities(specs, input_users)
                 if entities is None:
-                    self._send_html_fallback(
-                        account, peer, users, header, send_kwargs
-                    )
+                    self._send_html_fallback(account, peer, users, header, send_kwargs, build, cfg)
                     return
                 prepared.append((text, entities))
 
             for index, (text, entities) in enumerate(prepared):
                 if index:
-                    time.sleep(SEND_DELAY)
+                    time.sleep(cfg["delay"])
                 payload = {"peer": peer, "message": text}
                 payload.update(send_kwargs)
                 if entities:
@@ -583,15 +747,15 @@ class TagAllPlugin(BasePlugin):
                     _log("[tagall] send_message error: %s" % e)
         except Exception as e:
             _log("[tagall] error: %s" % e)
-            self._send_notice(account, peer, "❌ Error: %s" % e)
+            self._send_notice(account, peer, T["error"] % e, cfg)
 
-    def _send_html_fallback(self, account, peer, users, header, send_kwargs):
+    def _send_html_fallback(self, account, peer, users, header, send_kwargs, build, cfg):
         from client_utils import send_message
 
-        chunks = _build_chunks(users, header, html=True)
+        chunks = _build_chunks(users, header, html=True, **build)
         for index, (text, _) in enumerate(chunks):
             if index:
-                time.sleep(SEND_DELAY)
+                time.sleep(cfg["delay"])
             payload = {"peer": peer, "message": text}
             payload.update(send_kwargs)
             try:

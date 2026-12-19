@@ -114,18 +114,39 @@ Decorated text is kept inside Telegram's message length limit. Very long message
 
 - 📣 **One command** — `.tagall` mentions all group members.
 - ✍️ **Custom text** — add your own call-to-action after the command.
+- 🧷 **Default header** — set the text that goes above the mentions, with a `{count}` placeholder for the number of members.
 - 👥 **All member types** — works in basic groups and supergroups.
 - 🧩 **Reliable mentions** — uses Telegram mention entities, so users without a username are mentioned too.
+- 🔀 **Mention format** — `@username` when available, or always the name as a profile link.
 - 📦 **Long member lists** — the message is split into several parts when it does not fit into one message.
-- 🧹 **Clean mentions** — skips yourself, bots and deleted accounts.
+- 🧹 **Clean mentions** — skips yourself and deleted accounts; bots are skipped by default.
+- 🚫 **Exclusions** — leave chosen members out by `@username` or ID.
+- 🔔 **Private errors** — errors are shown only to you as a popup instead of being posted to the chat.
+- 🌐 **Localization** — Russian and English (auto, ru or en).
 
 ### 🚀 Usage
 
 ```text
 .tagall
 .tagall Meeting in 5 minutes!
+.tagall Everyone ({count} people), please check the pinned message
 ```
 
-Without extra text, the message starts with `📢`. The list of participants is limited to 1000 members per invocation.
+Without extra text, the message starts with the default header (`📢` unless you change it in the settings). Text written after the command always overrides the default header.
+
+### ⚙️ Settings
+
+| Option | Description |
+| --- | --- |
+| Language | Auto, Русский or English |
+| Default header | Text above the mentions; empty means no header; `{count}` is replaced with the number of members |
+| Mention format | `@username` if available, or always the name with a profile link |
+| Skip bots | Leave bots out of the mentions (on by default) |
+| Excluded members | `@username` or ID, comma-separated |
+| Mentions per message | 10 to 100, default 90 (Telegram limit is 100) |
+| Delay between messages | Pause in seconds between parts of a long list, default 0.7 |
+| Maximum members | Limit per invocation, default 1000 |
+| Send errors to the chat | Off by default: errors are visible only to you |
+
 
 **Made for ExteraGram.**
