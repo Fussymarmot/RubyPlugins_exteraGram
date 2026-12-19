@@ -2,7 +2,7 @@
 
 ## 🔎 WHOIS Checker
 
-> Retrieve domain registration information directly from Telegram.
+> Retrieve domain registration information directly from Telegram, via a command or from the message menu.
 
 ### ✨ Features
 
@@ -12,13 +12,35 @@
 - ✏️ **Last Updated** — date of the last domain update.
 - 🔐 **Domain Status** — registration status and restrictions.
 - 🌍 **DNS Servers** — domain name servers (NS).
-
+- 🔗 **Message Menu** — check a domain from any message that contains a link.
+- 🧩 **Subdomain Handling** — `sub.example.com` is automatically reduced to `example.com`.
+- 🌐 **Localization** — Russian and English output (auto, ru or en).
 
 ### 🚀 Usage
+
+**Command**
 
 ```text
 .whois example.com
 ```
+
+The result is sent to the chat. Links, `www.` and paths are cleaned automatically, so `https://www.example.com/page` works too.
+
+**Message menu**
+
+Tap a message that contains a link and choose **Domain whois**. The information opens in a popup and nothing is sent to the chat. If a message has several links, the first three domains are shown.
+
+### ⚙️ Settings
+
+| Option | Description |
+| --- | --- |
+| Output language | Auto, Русский or English |
+| Break links in output | Domains in the result won't be clickable |
+| Show name servers | Show or hide the NS list |
+| Show statuses | Show or hide domain statuses |
+| Request timeout | Whois server timeout in seconds (2–30) |
+| Message menu item | Show or hide the item in the message menu |
+
 
 ## 💖 Charm Messages
 

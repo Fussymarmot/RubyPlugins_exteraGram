@@ -4,20 +4,156 @@ import socket
 import threading
 
 from base_plugin import BasePlugin, HookResult, HookStrategy
+from ui.settings import Header, Switch, Selector, Input
 
 __id__ = "whois_checker"
 __name__ = "Whois Checker"
-__description__ = "Command .whois {domain} — check the domain directly in the chat."
+__description__ = (
+    "Command .whois example.com and a «Whois» item in the message menu for links: "
+    "registrar, dates, status and NS of a domain in a popup."
+)
 __author__ = "@pussymamont"
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 __min_version__ = "13.1.1"
 __icon__ = "RubyPlugins/0"
 
 WHOIS_PORT = 43
-TIMEOUT = 8
 IANA = "whois.iana.org"
-
 DOMAIN_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9-]{1,63}\.)+[a-z0-9-]{2,63}$")
+MONTHS = {m: i for i, m in enumerate(
+    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+
+
+I18N = {
+    "ru": {
+        "usage": "Использование: .whois example.com",
+        "bad_domain": "❌ Некорректный домен",
+        "no_server": "❌ Для зоны .%s не найден whois-сервер",
+        "timeout": "⏱ Whois-сервер не ответил вовремя",
+        "error": "❌ Ошибка: %s",
+        "free": "🟢 %s — похоже, свободен",
+        "registrar": "🏢 Регистратор: %s",
+        "created": "📅 Создан: %s",
+        "expired": "❌ Истёк: %s · %s назад",
+        "expires": "Истекает: %s · через %s",
+        "updated": "✏️ Обновлён: %s",
+        "status": "🔒 Статус: %s",
+        "ns": "🌐 NS:",
+        "parse_fail": "Не удалось разобрать ответ, сырой текст:",
+        "empty": "(пусто)",
+        "menu": "Whois домена",
+        "no_link": "В сообщении нет ссылки",
+        "loading": "Загружаю whois…",
+        "close": "Закрыть",
+        "popup_failed": "Не удалось показать окно, результат в логе",
+        "day": ("день", "дня", "дней"),
+        "year": ("год", "года", "лет"),
+        "st": {
+            "ok": "активен", "active": "активен", "inactive": "неактивен",
+            "registered": "зарегистрирован", "delegated": "делегирован",
+            "notdelegated": "не делегирован", "verified": "подтверждён",
+            "clienttransferprohibited": "запрет переноса",
+            "servertransferprohibited": "запрет переноса (реестр)",
+            "clientdeleteprohibited": "запрет удаления",
+            "serverdeleteprohibited": "запрет удаления (реестр)",
+            "clientupdateprohibited": "запрет изменений",
+            "serverupdateprohibited": "запрет изменений (реестр)",
+            "clientrenewprohibited": "запрет продления",
+            "serverrenewprohibited": "запрет продления (реестр)",
+            "clienthold": "приостановлен регистратором",
+            "serverhold": "приостановлен реестром",
+            "pendingdelete": "ожидает удаления",
+            "redemptionperiod": "период восстановления",
+            "pendingtransfer": "идёт перенос",
+            "pendingcreate": "ожидает создания",
+            "pendingrenew": "ожидает продления",
+            "pendingupdate": "ожидает обновления",
+        },
+        "s_output": "Вывод",
+        "s_lang": "Язык вывода",
+        "s_lang_items": ["Авто", "Русский", "English"],
+        "s_break": "Ломать ссылки в выводе",
+        "s_break_sub": "Домены не будут кликабельными",
+        "s_show_ns": "Показывать NS-серверы",
+        "s_show_status": "Показывать статусы",
+        "s_timeout": "Таймаут запроса, сек",
+        "s_menu": "Пункт «Whois» в меню сообщения",
+        "s_menu_sub": "Выключите, чтобы убрать пункт из меню; команда .whois продолжит работать",
+    },
+    "en": {
+        "usage": "Usage: .whois example.com",
+        "bad_domain": "❌ Invalid domain",
+        "no_server": "❌ No whois server found for .%s",
+        "timeout": "⏱ Whois server did not respond in time",
+        "error": "❌ Error: %s",
+        "free": "🟢 %s — looks available",
+        "registrar": "🏢 Registrar: %s",
+        "created": "📅 Created: %s",
+        "expired": "❌ Expired: %s · %s ago",
+        "expires": "Expires: %s · in %s",
+        "updated": "✏️ Updated: %s",
+        "status": "🔒 Status: %s",
+        "ns": "🌐 NS:",
+        "parse_fail": "Could not parse the response, raw text:",
+        "empty": "(empty)",
+        "menu": "Domain whois",
+        "no_link": "No link in this message",
+        "loading": "Loading whois…",
+        "close": "Close",
+        "popup_failed": "Could not show the popup, result is in the log",
+        "day": ("day", "days", "days"),
+        "year": ("year", "years", "years"),
+        "st": {},
+        "s_output": "Output",
+        "s_lang": "Output language",
+        "s_lang_items": ["Auto", "Русский", "English"],
+        "s_break": "Break links in output",
+        "s_break_sub": "Domains won't be clickable",
+        "s_show_ns": "Show name servers",
+        "s_show_status": "Show statuses",
+        "s_timeout": "Request timeout, sec",
+        "s_menu": "«Whois» item in message menu",
+        "s_menu_sub": "Turn off to remove the item from the menu; the .whois command keeps working",
+    },
+}
+
+
+def detect_app_lang():
+    try:
+        from org.telegram.messenger import LocaleController
+        code = str(LocaleController.getInstance().getCurrentLocale().getLanguage())
+        return "ru" if code.lower().startswith("ru") else "en"
+    except Exception:
+        return "en"
+
+
+def plural(n, forms):
+    n = abs(n)
+    if n % 10 == 1 and n % 100 != 11:
+        return forms[0]
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return forms[1]
+    return forms[2]
+
+
+def n_words(n, forms, lang):
+    if lang == "en":
+        return "%d %s" % (n, forms[0] if abs(n) == 1 else forms[1])
+    return "%d %s" % (n, plural(n, forms))
+
+
+SLD = {"co", "com", "org", "net", "gov", "edu", "ac", "or", "ne", "go", "gob", "mil", "nom", "ltd", "plc", "sch"}
+SLD_EXTRA = {"pp.ru", "msk.ru", "spb.ru", "msk.su", "spb.su", "in.ua", "kiev.ua"}
+
+
+def registrable_domain(d):
+    labels = d.split(".")
+    if len(labels) <= 2:
+        return d
+    last2 = ".".join(labels[-2:])
+    if last2 in SLD_EXTRA or (len(labels[-1]) == 2 and labels[-2] in SLD):
+        return ".".join(labels[-3:])
+    return last2
 
 
 def normalize_domain(raw):
@@ -31,12 +167,12 @@ def normalize_domain(raw):
         d = d.encode("idna").decode("ascii")
     except Exception:
         return None
-    return d if DOMAIN_RE.match(d) else None
+    return registrable_domain(d) if DOMAIN_RE.match(d) else None
 
 
-def whois_query(server, query):
-    with socket.create_connection((server, WHOIS_PORT), timeout=TIMEOUT) as s:
-        s.settimeout(TIMEOUT)
+def whois_query(server, query, timeout):
+    with socket.create_connection((server, WHOIS_PORT), timeout=timeout) as s:
+        s.settimeout(timeout)
         s.sendall((query + "\r\n").encode("utf-8"))
         chunks = []
         while True:
@@ -47,8 +183,8 @@ def whois_query(server, query):
     return b"".join(chunks).decode("utf-8", errors="replace")
 
 
-def find_whois_server(tld):
-    text = whois_query(IANA, tld)
+def find_whois_server(tld, timeout):
+    text = whois_query(IANA, tld, timeout)
     for key in ("refer", "whois"):
         m = re.search(r"^%s:\s*(\S+)" % key, text, re.I | re.M)
         if m:
@@ -56,18 +192,17 @@ def find_whois_server(tld):
     return None
 
 
-def get_whois(domain):
+def get_whois(domain, timeout):
     tld = domain.rsplit(".", 1)[-1]
-    server = find_whois_server(tld)
+    server = find_whois_server(tld, timeout)
     if not server:
-        return None, "Для зоны .%s не найден whois-сервер" % tld
+        return None, tld
 
-    text = whois_query(server, domain)
-
+    text = whois_query(server, domain, timeout)
     m = re.search(r"Registrar WHOIS Server:\s*(\S+)", text, re.I)
     if m and m.group(1).lower() != server.lower():
         try:
-            extra = whois_query(m.group(1), domain)
+            extra = whois_query(m.group(1), domain, timeout)
             if extra:
                 text = text + "\n" + extra
         except Exception:
@@ -81,50 +216,6 @@ def first(text, *names):
         if m:
             return m.group(1).strip()
     return None
-
-BREAK_LINKS = False
-
-MONTHS = {m: i for i, m in enumerate(
-    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
-
-STATUS_RU = {
-    "ok": "активен",
-    "active": "активен",
-    "inactive": "неактивен",
-    "registered": "зарегистрирован",
-    "delegated": "делегирован",
-    "notdelegated": "не делегирован",
-    "verified": "подтверждён",
-    "clienttransferprohibited": "запрет переноса",
-    "servertransferprohibited": "запрет переноса (реестр)",
-    "clientdeleteprohibited": "запрет удаления",
-    "serverdeleteprohibited": "запрет удаления (реестр)",
-    "clientupdateprohibited": "запрет изменений",
-    "serverupdateprohibited": "запрет изменений (реестр)",
-    "clientrenewprohibited": "запрет продления",
-    "serverrenewprohibited": "запрет продления (реестр)",
-    "clienthold": "приостановлен регистратором",
-    "serverhold": "приостановлен реестром",
-    "pendingdelete": "ожидает удаления",
-    "redemptionperiod": "период восстановления",
-    "pendingtransfer": "идёт перенос",
-    "pendingcreate": "ожидает создания",
-    "pendingrenew": "ожидает продления",
-    "pendingupdate": "ожидает обновления",
-}
-
-
-def plural(n, forms):
-    n = abs(n)
-    if n % 10 == 1 and n % 100 != 11:
-        return forms[0]
-    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
-        return forms[1]
-    return forms[2]
-
-
-def nolink(s):
-    return s.replace(".", ".\u200b") if BREAK_LINKS else s
 
 
 def parse_date(value):
@@ -153,17 +244,18 @@ def fmt_date(d):
     return d.strftime("%d.%m.%Y")
 
 
-def age_str(d, today):
+def age_str(d, today, lang):
     days = (today - d).days
     if days < 0:
         return ""
+    T = I18N[lang]
     if days < 365:
-        return "%d %s" % (days, plural(days, ("день", "дня", "дней")))
-    years = days // 365
-    return "%d %s" % (years, plural(years, ("год", "года", "лет")))
+        return n_words(days, T["day"], lang)
+    return n_words(days // 365, T["year"], lang)
 
 
-def collect_statuses(text):
+def collect_statuses(text, lang):
+    st_map = I18N[lang]["st"]
     raw = re.findall(r"^\s*(?:Domain Status|state|status):\s*(.+)$", text, re.I | re.M)
     result = []
     for line in raw:
@@ -172,30 +264,33 @@ def collect_statuses(text):
             part = part.strip()
             if not part:
                 continue
-            ru = STATUS_RU.get(part.lower().replace(" ", ""), part)
-            if ru not in result:
-                result.append(ru)
+            name = st_map.get(part.lower().replace(" ", ""), part)
+            if name not in result:
+                result.append(name)
     return result[:5]
 
 
-def format_result(domain, text):
+def format_result(domain, text, lang, opts):
+    T = I18N[lang]
+    nolink = (lambda s: s.replace(".", ".\u200b")) if opts["break_links"] else (lambda s: s)
+
     low = text.lower()
     free_markers = ("no match", "not found", "no entries found",
                     "no data found", "status: free", "is free", "available")
     if not first(text, "Domain Name", "domain") and any(x in low for x in free_markers):
-        return "🟢 %s — похоже, свободен" % nolink(domain)
+        return T["free"] % nolink(domain)
 
     today = datetime.date.today()
     body = []
 
     registrar = first(text, "Registrar", "registrar")
     if registrar:
-        body.append("🏢 Регистратор: %s" % registrar)
+        body.append(T["registrar"] % registrar)
 
     created = parse_date(first(text, "Creation Date", "created", "Registered On"))
     if created:
-        age = age_str(created, today)
-        body.append("📅 Создан: %s%s" % (fmt_date(created), " · " + age if age else ""))
+        age = age_str(created, today, lang)
+        body.append(T["created"] % fmt_date(created) + (" · " + age if age else ""))
 
     expires = parse_date(first(text, "Registry Expiry Date",
                                "Registrar Registration Expiration Date",
@@ -203,38 +298,176 @@ def format_result(domain, text):
     if expires:
         left = (expires - today).days
         if left < 0:
-            body.append("❌ Истёк: %s · %d %s назад" % (
-                fmt_date(expires), -left, plural(left, ("день", "дня", "дней"))))
+            body.append(T["expired"] % (fmt_date(expires), n_words(-left, T["day"], lang)))
         else:
             icon = "⚠️" if left <= 30 else "⏳"
-            body.append("%s Истекает: %s · через %d %s" % (
-                icon, fmt_date(expires), left, plural(left, ("день", "дня", "дней"))))
+            body.append(icon + " " + T["expires"] % (fmt_date(expires), n_words(left, T["day"], lang)))
 
     updated = parse_date(first(text, "Updated Date", "Last Updated", "last-modified"))
     if updated:
-        body.append("✏️ Обновлён: %s" % fmt_date(updated))
+        body.append(T["updated"] % fmt_date(updated))
 
-    statuses = collect_statuses(text)
-    if statuses:
-        body.append("🔒 Статус: %s" % ", ".join(statuses))
+    if opts["show_status"]:
+        statuses = collect_statuses(text, lang)
+        if statuses:
+            body.append(T["status"] % ", ".join(statuses))
 
-    ns_raw = re.findall(r"^\s*(?:Name Server|nserver):\s*(\S+)", text, re.I | re.M)
-    ns = sorted(set(n.lower().rstrip(".") for n in ns_raw))[:6]
-    if ns:
-        body.append("🌐 NS:")
-        body.extend("  • " + nolink(n) for n in ns)
+    if opts["show_ns"]:
+        ns_raw = re.findall(r"^\s*(?:Name Server|nserver):\s*(\S+)", text, re.I | re.M)
+        ns = sorted(set(n.lower().rstrip(".") for n in ns_raw))[:6]
+        if ns:
+            body.append(T["ns"])
+            body.extend("  • " + nolink(n) for n in ns)
 
     header = "🔎 " + nolink(domain)
     if not body:
         raw = [l.strip() for l in text.splitlines() if l.strip() and not l.startswith(("%", "#", ">>>"))]
         snippet = "\n".join(raw)[:700]
-        return header + "\nНе удалось разобрать ответ, сырой текст:\n" + (snippet or "(пусто)")
+        return header + "\n" + T["parse_fail"] + "\n" + (snippet or T["empty"])
     return header + "\n━━━━━━━━━━━━━━\n" + "\n".join(body)
 
 
+
+URL_RE = re.compile(r"(?:https?://)?(?:[\w-]+\.)+[a-zA-Z]{2,}(?:[/?#]\S*)?", re.I)
+MAX_DOMAINS = 3
+
+
+def extract_domains(text, entities=None):
+    found = []
+
+    def add(raw):
+        d = normalize_domain(raw)
+        if d and d not in found:
+            found.append(d)
+
+    for e in entities or []:
+        url = getattr(e, "url", None)  # TL_messageEntityTextUrl
+        if url:
+            add(str(url))
+    for m in URL_RE.finditer(text or ""):
+        add(m.group(0))
+    return found[:MAX_DOMAINS]
+
+
+def message_parts(context):
+    msg = None
+    try:
+        msg = context.get("message")  # dict или java.util.Map
+    except Exception:
+        msg = getattr(context, "message", None)
+    if msg is None:
+        return "", []
+
+    text, ents = "", []
+    owner = None
+    try:
+        owner = msg.messageOwner
+    except Exception:
+        pass
+
+    if owner is not None:
+        try:
+            text = str(owner.message or "")
+        except Exception:
+            text = ""
+        try:
+            ents = [e for e in (owner.entities or [])]
+        except Exception:
+            ents = []
+    if not text:
+        try:
+            text = str(msg.messageText or "")
+        except Exception:
+            text = ""
+    return text, ents
+
+
 class WhoisPlugin(BasePlugin):
+
     def on_plugin_load(self):
         self.add_on_send_message_hook()
+        self.menu_item_id = None
+        if self.get_setting("menu_item", True):
+            self._register_menu()
+
+    def _on_menu_switch(self, value):
+        """Переключатель в настройках: пункт добавляется/убирается сразу, без перезагрузки плагина."""
+        if value:
+            self._register_menu()
+        else:
+            self._unregister_menu()
+
+    def _unregister_menu(self):
+        item_id = getattr(self, "menu_item_id", None)
+        if not item_id:
+            return
+        try:
+            self.remove_menu_item(item_id)
+            self.logger.info("[whois] menu item removed")
+        except Exception:
+            self.logger.exception("[whois] menu item not removed")
+        self.menu_item_id = None
+
+    def _register_menu(self):
+        """Пункт в контекстном меню сообщения (API: plugins.exteragram.app/docs/plugin-class).
+
+        Параметр condition в API — это MVEL-строка, а не функция, поэтому он не используется:
+        наличие ссылки проверяется при нажатии (_on_menu_click).
+        """
+        if getattr(self, "menu_item_id", None):
+            return  # уже добавлен
+        try:
+            from base_plugin import MenuItemData, MenuItemType
+            self.menu_item_id = self.add_menu_item(
+                MenuItemData(
+                    menu_type=MenuItemType.MESSAGE_CONTEXT_MENU,
+                    text=I18N[self._lang()]["menu"],
+                    on_click=self._on_menu_click,
+                    icon="msg_info",
+                )
+            )
+            self.logger.info("[whois] menu item registered: %s" % self.menu_item_id)
+        except Exception:
+            self.logger.exception("[whois] menu item not registered")
+
+    # Сигнатуры Header/Switch/Selector/Input сверить с актуальным ui.settings
+    def create_settings(self):
+        T = I18N[self._lang()]
+        return [
+            Header(text=T["s_output"]),
+            Selector(key="lang", text=T["s_lang"], default=0, items=T["s_lang_items"]),
+            Switch(key="break_links", text=T["s_break"], default=False, subtext=T["s_break_sub"]),
+            Switch(key="show_ns", text=T["s_show_ns"], default=True),
+            Switch(key="show_status", text=T["s_show_status"], default=True),
+            Input(key="timeout", text=T["s_timeout"], default="8"),
+            Switch(key="menu_item", text=T["s_menu"], default=True, subtext=T["s_menu_sub"],
+                   on_change=self._on_menu_switch),
+        ]
+
+    def _lang(self):
+        try:
+            v = int(self.get_setting("lang", 0))
+        except Exception:
+            v = 0
+        if v == 1:
+            return "ru"
+        if v == 2:
+            return "en"
+        return detect_app_lang()
+
+    def _timeout(self):
+        try:
+            v = int(str(self.get_setting("timeout", 8)).strip())
+        except Exception:
+            v = 8
+        return max(2, min(30, v))
+
+    def _opts(self):
+        return {
+            "break_links": bool(self.get_setting("break_links", False)),
+            "show_ns": bool(self.get_setting("show_ns", True)),
+            "show_status": bool(self.get_setting("show_status", True)),
+        }
 
     def on_send_message_hook(self, account, params):
         msg = getattr(params, "message", None)
@@ -245,13 +478,15 @@ class WhoisPlugin(BasePlugin):
         if not parts or parts[0].lower() != ".whois":
             return HookResult()
 
+        T = I18N[self._lang()]
+
         if len(parts) < 2:
-            params.message = "Использование: .whois example.com"
+            params.message = T["usage"]
             return HookResult(strategy=HookStrategy.MODIFY, params=params)
 
         domain = normalize_domain(parts[1])
         if not domain:
-            params.message = "❌ Некорректный домен"
+            params.message = T["bad_domain"]
             return HookResult(strategy=HookStrategy.MODIFY, params=params)
 
         threading.Thread(target=self._worker, args=(params, domain), daemon=True).start()
@@ -261,14 +496,19 @@ class WhoisPlugin(BasePlugin):
         from android_utils import log, run_on_ui_thread
         from client_utils import send_message
 
+        lang = self._lang()
+        T = I18N[lang]
         log("[whois] start: %s" % domain)
         try:
-            text, err = get_whois(domain)
-            result = "❌ " + err if err else format_result(domain, text)
+            text, no_tld = get_whois(domain, self._timeout())
+            if no_tld:
+                result = T["no_server"] % no_tld
+            else:
+                result = format_result(domain, text, lang, self._opts())
         except socket.timeout:
-            result = "⏱ Whois-сервер не ответил вовремя"
+            result = T["timeout"]
         except Exception as e:
-            result = "❌ Ошибка: %s" % e
+            result = T["error"] % e
         log("[whois] result: %s" % result[:200])
 
         peer = getattr(params, "peer", None)
@@ -277,13 +517,82 @@ class WhoisPlugin(BasePlugin):
             try:
                 params.message = result
                 send_message(params)
-                log("[whois] sent via params")
             except Exception as e:
                 log("[whois] send(params) failed: %s" % e)
                 try:
                     send_message({"peer": peer, "message": result})
-                    log("[whois] sent via dict")
                 except Exception as e2:
                     log("[whois] send(dict) failed: %s" % e2)
 
         run_on_ui_thread(do_send)
+
+
+    def _on_menu_click(self, context):
+        lang = self._lang()
+        T = I18N[lang]
+        text, ents = message_parts(context)
+        domains = extract_domains(text, ents)
+        try:
+            keys = list(context.keys())
+        except Exception:
+            keys = "?"
+        self.logger.info("[whois] click: keys=%s text=%r entities=%d domains=%s" % (
+            keys, text[:120], len(ents), domains))
+        if not domains:
+            self._toast(T["no_link"])
+            return
+        self._toast(T["loading"])
+        threading.Thread(target=self._popup_worker, args=(domains,), daemon=True).start()
+
+    def _popup_worker(self, domains):
+        from android_utils import log, run_on_ui_thread
+
+        lang = self._lang()
+        T = I18N[lang]
+        opts = dict(self._opts(), break_links=False)
+        blocks = []
+        for domain in domains:
+            try:
+                text, no_tld = get_whois(domain, self._timeout())
+                if no_tld:
+                    blocks.append("🔎 %s\n%s" % (domain, T["no_server"] % no_tld))
+                else:
+                    blocks.append(format_result(domain, text, lang, opts))
+            except socket.timeout:
+                blocks.append("🔎 %s\n%s" % (domain, T["timeout"]))
+            except Exception as e:
+                blocks.append("🔎 %s\n%s" % (domain, T["error"] % e))
+
+        message = "\n\n".join(blocks)
+        title = "Whois"
+        log("[whois] popup: %s" % message[:200])
+        run_on_ui_thread(lambda: self._show_popup(title, message))
+
+    def _show_popup(self, title, message):
+        """Диалог. AlertDialogBuilder и get_last_fragment сверить с API exteraGram."""
+        from android_utils import log
+        T = I18N[self._lang()]
+        try:
+            from client_utils import get_last_fragment
+            from ui.alert import AlertDialogBuilder
+
+            fragment = get_last_fragment()
+            activity = fragment.getParentActivity() if fragment else None
+            if not activity:
+                raise RuntimeError("no activity")
+            builder = AlertDialogBuilder(activity)
+            builder.set_title(title)
+            builder.set_message(message)
+            builder.set_positive_button(T["close"], lambda bld, which: bld.dismiss())
+            builder.show()
+        except Exception as e:
+            log("[whois] popup failed: %s" % e)
+            self._toast(T["popup_failed"])
+
+    def _toast(self, text):
+        from android_utils import log
+        try:
+            from ui.bulletin import BulletinHelper
+            BulletinHelper.show_info(text)  # сам переключается на UI-поток
+        except Exception as e:
+            log("[whois] toast failed: %s | %s" % (e, text))
