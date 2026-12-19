@@ -51,16 +51,17 @@ Tap a message that contains a link and choose **Domain whois**. The information 
 - 🎞 **Animations** — the message is sent once and then edited frame by frame: typing, hearts and dots.
 - 💕 **Cute styles** — hearts, kaomoji and star patterns.
 - 🖼 **Text effects** — pick-me, wide letters, small caps, zalgo and reverse.
-- 🌍 **Bilingual settings** — Русский / English, switchable inside the plugin.
-- ⚙️ **Settings only** — choose a style, animation speed and whether messages are styled at all.
+- 🔗 **Links stay intact** — links, @mentions, hashtags, inline code and message formatting are never changed: only the rest of the text is styled, with decorations added around.
+- 🌍 **Bilingual settings** — Auto (follows the app language), Русский or English.
+- 📖 **Built-in guide** — every style has a description and a live example right in the settings.
+- ⚙️ **Settings only** — one switch, a style, and the animation speed.
 - 📌 **Chat menu shortcut** — an optional switch adds a Charm Messages item to the chat three-dot menu.
 - 🛡 **Safe limits** — animations are skipped in secret chats and for scheduled messages, very long texts are sent unchanged, and messages that look like bot/plugin commands (`.whois`, `/start`) are not touched.
 
 ### 🚀 Usage
 
-Open **Plugins → Charm Messages** and choose a style. The selected style is applied automatically to every outgoing text message.
+Open **Plugins → Charm Messages**, choose a style and turn on **Style messages**. The selected style is then applied automatically to every outgoing text message. Turn the switch off to send messages as typed.
 
-- **No styling** — messages are sent as typed (default).
 - **Animation** — a placeholder message is sent and edited frame by frame; the last frame is the clean original text.
 - **Cute style / Text effect** — the text is decorated before sending.
 
@@ -68,11 +69,25 @@ Settings:
 
 | Setting | Description |
 |---------|-------------|
-| Язык / Language | Русский or English. Applies after reopening the settings screen. |
-| Enable styling | Applies the selected style to all outgoing messages. |
-| Style | The style itself. Default is **No styling**. |
+| Style messages | Applies the selected style to all outgoing messages. Off by default. |
+| Style | The style itself. Tap the style groups below the settings to see descriptions and examples. |
 | Animation speed | Fast (~0.7 s), Normal (~1.1 s) or Slow (~1.8 s) between frames. |
 | Chat menu shortcut | Adds a Charm Messages item to the chat three-dot menu; it opens these settings. |
+| Language | Auto, Русский or English. |
+
+### 🔗 Links and formatting
+
+Styles never break what makes a message work. The plugin keeps these parts exactly as written:
+
+- links (`https://…`, `t.me/…`, `www.…`) and hidden-link text;
+- `@mentions` and `#hashtags`;
+- `inline code` and any text with Telegram formatting (bold, italic, spoiler, etc.).
+
+How each kind of style treats them:
+
+- **Cute styles and pick-me** add their decorations around the whole message, so the text and its links stay untouched inside.
+- **Wide, small caps, zalgo and reverse** change only the plain text between protected parts. Spaces next to a link are kept, so a link is never glued to the neighbouring word.
+- **Animations** send plain text, so they are skipped when a message has real Telegram formatting (for example a hidden link or bold text). A link typed as plain text is fine.
 
 ### 🎞 Animations
 
@@ -82,7 +97,7 @@ Settings:
 | Hearts / Сердечки | Cycles white, pink and red hearts around the text. |
 | Dots / Точки | Shows a loading hourglass and growing dots after the text. |
 
-Animations edit one message instead of sending new ones. They are skipped in secret chats, for scheduled messages and for texts longer than 500 characters.
+Animations edit one message instead of sending new ones. They are skipped in secret chats, for scheduled messages, for messages with Telegram formatting and for texts longer than 500 characters.
 
 ### 💕 Cute styles
 
@@ -90,7 +105,7 @@ Animations edit one message instead of sending new ones. They are skipped in sec
 |-------|-------------|
 | Cute | Hearts and a kaomoji around the text. |
 | Kawaii | Sparkles and a kaomoji. |
-| Stars | Star patterns above and below. |
+| Stars | Star patterns around the text. |
 
 Short one-line messages (up to 24 characters) get an inline decoration; longer messages get a header and a footer so the text itself is not altered.
 
@@ -104,7 +119,8 @@ Short one-line messages (up to 24 characters) get an inline decoration; longer m
 | Zalgo | Adds random combining marks in one of four modes: chaos, rise, drown or strike. |
 | Reverse / Реверс | Reverses the character order of each line. |
 
-Decorated text is kept inside Telegram's message length limit. Very long messages (over 3500 UTF-16 units) are sent without styling. If Telegram starts rate-limiting edits, choose a slower animation speed.
+Decorated text is kept inside Telegram's message length limit. Very long messages (over 3500 UTF-16 units) are sent without styling, and so is any message whose styled result would not fit. If Telegram starts rate-limiting edits, choose a slower animation speed.
+
 
 ## 🏷 Tag All
 
