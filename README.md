@@ -165,4 +165,79 @@ Without extra text, the message starts with the default header (`📢` unless yo
 | Send errors to the chat | Off by default: errors are visible only to you |
 
 
+## 🎁 Visual Gift
+
+> Add a gift message to a private chat that only you can see — nothing is sent, no Stars are spent and the other person is not notified.
+
+### ✨ Features
+
+- 👁 **Local only** — creates a service gift message rendered by Telegram as a regular or NFT gift; it exists only on your device.
+- 🎁 **Regular gifts** — catalog grid with thumbnails, multi-select and a local cache; also loads gifts missing from the store from your own profile, the chat partner's profile or any `@username` / ID.
+- 💎 **NFT gifts** — assemble a gift from a `t.me/nft/…` link with number, model, backdrop, pattern, custom backdrop colors, supply, price, currency and caption.
+- 💰 **Price and currency** — set a custom price in USD, EUR, RUB or UAH, or convert the gift's original price using current exchange rates.
+- 🔁 **Batch sending** — send several selected gifts and copies of each with a delay before the first one and an interval between gifts.
+- 🧾 **Order** — send selected gift types one by one (**Type by type**) or alternating between them (**Round robin**).
+- 💬 **Messages** — leave the comment empty or add one message for all gifts, or a different message for each gift.
+- 🎭 **Sender direction** — show the gift as sent by the chat partner or by you; in Saved Messages choose any sender by ID or `@username`.
+- ✨ **Effects** — auto scroll to the new gift, confetti fireworks and an optional automatic NFT gift sheet.
+- 🧹 **Cleaning up** — remove plugin-created gifts from the current chat with the **Clear** button or from all chats in the settings.
+- 🌐 **Localization** — Auto (follows the app language), Русский or English.
+- ⚙️ **Chat menu toggle** — hide or show the **Visual Gift** item in the chat three-dot menu.
+
+### 🚀 Usage
+
+1. Open a private chat (Saved Messages works too) and tap **⋮ → Visual Gift**.
+2. Choose the **Regular** or **NFT** tab.
+   - **Regular:** tap gifts to select them. A selected gift gets a number and can be tapped again to deselect it. Use the `@username` field and the search button to load gifts from another user's profile.
+   - **NFT:** paste the gift link and optionally fill in number, model, backdrop, pattern, colors, supply, price and caption fields.
+3. Choose the sender direction:
+   - **From them** — the gift appears as sent by the chat partner to you.
+   - **From me** — the gift appears as sent by you to the chat partner.
+   - In **Saved Messages** there is no chat partner, so the **From** field must contain the sender's ID or `@username` for incoming gifts.
+4. Set **Of each**, **First delay** and **Interval** in the sending row.
+5. Fill in the message field(s) if needed.
+6. Tap **Send**. The gift message appears in the chat on your side only.
+
+### ⚙️ Settings
+
+| Option | Default | Description |
+| --- | --- | --- |
+| Language | Auto | Auto, Русский or English |
+| Save message to database | On | Keeps the gift after reopening the chat; when off, it lives only until the chat is reopened |
+| Gift thumbnails in the list | On | Show gift images in the regular grid; turn off to use emoji fallback |
+| Open NFT gift sheet immediately | On | After adding an NFT gift, open its details sheet automatically |
+| Confetti | On | Play the fireworks effect after adding a gift |
+| NFT owner avatar | Off | On: show the owner's avatar in the NFT details; off: show only the owner's name |
+| Chat menu item (⋮) | On | Show the Visual Gift item in the chat three-dot menu; applies immediately |
+| Show raw server response | Off | Debug popup with NFT supply, price, wallet address and regular gift build details |
+| Clear all gifts | — | Delete plugin-created gifts in all chats after confirmation |
+
+### 🎁 Regular gifts
+
+- The catalog is requested from Telegram and cached locally in `visual_gift_cache.txt`, so gifts that later disappear from the store remain selectable.
+- When the dialog opens, the plugin also checks your profile and the chat partner's profile for saved gifts and adds any that are missing from the catalog.
+- The search row accepts `@username`, a numeric user ID or a profile link; their gifts are added to the list and cached. Up to 20 pages of 100 saved gifts are requested per profile.
+- Gift numbers are calculated automatically from availability: `total - remaining + 1` for the first copy, then incremented and capped at the total supply.
+- You can select several gift types; use **Type by type** or **Round robin** to choose how the copies are ordered.
+
+### 💎 NFT gifts
+
+- **Gift link** — `t.me/nft/…` link, slug or full gift reference. The number is taken from the link if the **Number** field is empty.
+- **Model / Backdrop / Pattern** — links to donor gifts; the matching attributes are copied from them.
+- **Custom backdrop colors** — hex values for center, edge and pattern colors (optional).
+- **Supply** — **Issued** and **Total supply** override the gift's values when filled.
+- **Price** — optional custom price; when empty, the server price is converted to the selected currency. Exchange rates are cached for one hour and loaded from open.er-api.com with a fallback to exchangerate-api.com.
+- **Caption** — separate templates for incoming (`If sent to you`) and outgoing (`If you send it`) gifts. `{name}` is replaced with the user's name and turned into a profile link; clear the field to keep Telegram's default caption.
+- The last used NFT parameters are saved and restored the next time the dialog opens.
+
+### 🧹 Clearing gifts
+
+- **Clear** in the dialog footer removes plugin-added gifts for the current chat after confirmation.
+- **Clear all gifts** in the plugin settings removes them from every chat.
+- The plugin tracks the IDs of messages it creates in its settings. Clearing also scans the local message database for negative-ID gift service messages (`mid < 0`) created by the plugin, removing untracked old gifts as well.
+- After clearing the current chat, the plugin tries to reopen it so the removed messages disappear from the screen; otherwise a toast asks you to leave and reopen the chat.
+
+**Requires ExteraGram 13.1.1 or newer.**
+
+
 **Made for ExteraGram.**

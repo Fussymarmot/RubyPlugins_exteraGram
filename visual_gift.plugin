@@ -1,0 +1,2676 @@
+import os
+import re
+import threading
+import time
+from urllib.parse import unquote
+
+from base_plugin import BasePlugin, MenuItemData, MenuItemType
+from ui.settings import Header, Divider, Switch, Selector, Text
+from android_utils import run_on_ui_thread, log
+from client_utils import get_last_fragment
+
+from java import dynamic_proxy, jclass, jlong
+from java.util import ArrayList
+from android.widget import LinearLayout, EditText, ScrollView, TextView
+from android.view import View
+from android.graphics import Typeface
+from android.graphics.drawable import GradientDrawable
+from org.telegram.tgnet import TLRPC, ConnectionsManager, RequestDelegate
+from org.telegram.messenger import (
+    UserConfig, MessageObject, MessagesController, MessagesStorage, NotificationCenter,
+)
+
+__id__ = "visual_gift"
+__name__ = "Visual Gift"
+__description__ = (
+    "Visual gifts in chats: only you can see them, nothing is sent and no Stars are spent."
+    "Regular and NFT gifts with Telegram animation. For NFTs you can change model, backdrop, pattern, number and price."
+    "Includes gifts no longer sold in the store: from your profile, your chat partner's, or by @username."
+)
+__author__ = "@PussyMamont"
+__version__ = "1.0.1"
+__min_version__ = "13.1.1"
+__icon__ = "RubyPlugins/3"
+
+MAX_GIFTS = 50
+MAX_DELAY = 3600
+
+
+I18N = {
+    "ru": {
+        "menu_title": "Визуальный подарок",
+        "subtitle": "Виден только вам · ничего не отправляется",
+        "tab_regular": "Обычный",
+        "tab_nft": "NFT",
+        "loading_gifts": "Загружаю подарки…",
+        "no_gifts": "Подарки не найдены",
+        "gifts_added": "Добавлено в список: %d",
+        "gifts_none_new": "Новых подарков в этом профиле нет",
+        "gift_src_hint": "@username",
+        "nft_sec_gift": "Подарок",
+        "nft_sec_look": "Внешний вид",
+        "nft_sec_colors": "Свои цвета фона (необязательно)",
+        "nft_sec_stats": "Тираж и цена",
+        "nft_sec_caption": "Надпись над NFT-подарком",
+        "nft_base": "Ссылка на подарок (t.me/nft/…)",
+        "nft_num": "Номер (не обязательно)",
+        "nft_model": "Модель: ссылка на другой подарок",
+        "nft_backdrop": "Фон: ссылка на другой подарок",
+        "nft_pattern": "Символы: ссылка на другой подарок",
+        "nft_center": "Центр (hex)",
+        "nft_edge": "Край (hex)",
+        "nft_pattern_color": "Символы (hex)",
+        "nft_issued": "Выпущено штук (не обязательно)",
+        "nft_total": "Тираж, всего штук (не обязательно)",
+        "nft_price": "Цена (не обязательно)",
+        "nft_currency": "Валюта цены",
+        "nft_cap_in": "Если подарили вам ({name} — даритель)",
+        "nft_cap_out": "Если дарите вы ({name} — получатель)",
+        "nft_cap_in_default": "{name} передал(а) Вам подарок",
+        "nft_cap_out_default": "Вы передали подарок {name}",
+        "nft_cap_in_sub": "Очистите поле, чтобы оставить надпись Telegram",
+        "nft_cap_out_sub": "Имя станет ссылкой на профиль",
+        "section_sender": "Кто дарит",
+        "dir_from_them": "От собеседника",
+        "dir_from_other": "От другого",
+        "dir_from_me": "От меня",
+        "from_user_hint": "От кого: ID или @username",
+        "section_send": "Отправка",
+        "count_label": "Каждого, шт",
+        "first_delay_label": "До первого, с",
+        "interval_label": "Между, с",
+        "count_hint": "1",
+        "first_delay_hint": "0",
+        "interval_hint": "2",
+        "section_message": "Сообщение",
+        "comment_same": "Одинаковое",
+        "comment_different": "Разное",
+        "comment_field": "Сообщение (необязательно)",
+        "comment_field_n": "Сообщение %d",
+        "cancel": "Отмена",
+        "give": "Подарить",
+        "you": "Вы",
+        "gift_from": "%s отправил(а) вам подарок стоимостью %d ⭐",
+        "err_private_only": "подарок можно добавить только в личный чат",
+        "err_no_gifts_req": "в этой сборке не найден запрос списка подарков",
+        "err_empty_response": "пустой ответ",
+        "err_unknown": "неизвестно",
+        "err_parse_gifts": "не удалось разобрать список: %s",
+        "err_request": "ошибка запроса: %s",
+        "err_gift_fetch": "не удалось получить подарок «%s»: %s",
+        "err_no_gift_field": "в ответе нет поля gift",
+        "err_gift_build": "не удалось собрать подарок",
+        "err_build": "ошибка сборки: %s",
+        "err_user_not_found": "не нашёл пользователя «%s», укажите числовой ID",
+        "err_self_from_required": "в «Избранном» укажите, от кого подарок (ID или @username)",
+        "err_pick_gift": "выберите подарок из списка",
+        "err_total_range": "всего получается %d подарков, а можно не больше %d",
+        "pick_none": "Можно выбрать несколько подарков",
+        "pick_info": "Видов: %d · всего подарков: %d",
+        "pick_reset": "Сбросить",
+        "order_grouped": "По порядку",
+        "order_round": "По кругу",
+        "err_count_invalid": "количество должно быть целым числом",
+        "err_count_range": "количество должно быть от 1 до %d",
+        "err_delay_range": "задержка должна быть числом от 0 до %d с",
+        "err_no_regular_class": "не найден класс обычного подарка в этой сборке",
+        "err_open_chat_only": "откройте личный чат, чтобы подарить подарок",
+        "err_missing_classes": "не найдены классы: %s",
+        "err_paste_link": "вставьте ссылку на подарок",
+        "err_dialog_open": "не удалось открыть окно (%s): %s",
+        "err_dialog_create": "не удалось создать диалог: %s",
+        "err_callback": "ошибка в колбэке: %s",
+        "err_generic": "ошибка: %s",
+        "err_rates": "не удалось получить курс валют, цена осталась в %s",
+        "err_save_price": "не удалось записать цену: %s",
+        "err_price_number": "цена должна быть числом, например 12.5",
+        "err_no_price_field": "в этой сборке у подарка нет поля цены: %s",
+        "err_no_attrs": "сервер не вернул атрибуты подарка",
+        "err_read_attrs": "не удалось прочитать атрибуты: %s",
+        "err_step": "ошибка на шаге «%s»: %s",
+        "err_reopen_chat": "выйдите из чата и откройте его снова",
+        "err_click": "ошибка: %s",
+        "dbg_regular_title": "Обычный подарок.\nВыбран вариант: %s\n\nПопытки:\n%s",
+        "dbg_no_variant": "ни один (текст подменён)",
+        "dbg_server_nft": "NFT, что вернул сервер:\n",
+        "dbg_no_field": "нет поля",
+        "s_main": "Основное",
+        "s_lang": "Язык",
+        "s_lang_items": ["Авто", "Русский", "English"],
+        "s_behavior": "Поведение",
+        "s_persist": "Сохранять сообщение в базу",
+        "s_persist_sub": "Не пропадёт при повторном открытии чата",
+        "s_thumbs": "Превью подарков в списке",
+        "s_thumbs_sub": "Если список пустой или глючит — выключите, будут эмодзи",
+        "s_fx_open": "Сразу открывать окно NFT-подарка",
+        "s_fx_confetti": "Конфетти",
+        "s_owner_avatar": "Аватарка владельца NFT",
+        "s_owner_avatar_sub": "Выключено: в поле «Владелец» только имя, без аватарки",
+        "s_debug": "Показывать, что вернул сервер",
+        "s_debug_sub": "Тост с тиражом, ценой и адресом кошелька NFT — для отладки",
+        "s_menu": "Пункт в меню чата (⋮)",
+        "s_menu_sub": "Выключите, чтобы убрать пункт из меню трёх точек",
+        "clear_gifts": "Очистить",
+        "clear_title": "Очистить подарки?",
+        "clear_message": "Удалить из этого чата все подарки, добавленные плагином?",
+        "clear_all_message": "Удалить подарки, добавленные плагином, во всех чатах?",
+        "clear_none": "Нет добавленных плагином подарков",
+        "clear_done": "Очищено подарков: %d",
+        "clear_reenter": "Очищено подарков: %d. Выйдите из чата и зайдите снова, чтобы они пропали с экрана",
+        "s_clear_all": "Очистить все подарки",
+        "s_clear_all_sub": "Удалить подарки, добавленные плагином, во всех чатах",
+    },
+    "en": {
+        "menu_title": "Visual Gift",
+        "subtitle": "Visible only to you · nothing is sent",
+        "tab_regular": "Regular",
+        "tab_nft": "NFT",
+        "loading_gifts": "Loading gifts…",
+        "no_gifts": "No gifts found",
+        "gifts_added": "Added to the list: %d",
+        "gifts_none_new": "No new gifts in this profile",
+        "gift_src_hint": "@username",
+        "nft_sec_gift": "Gift",
+        "nft_sec_look": "Appearance",
+        "nft_sec_colors": "Custom backdrop colors (optional)",
+        "nft_sec_stats": "Supply and price",
+        "nft_sec_caption": "Caption above the NFT gift",
+        "nft_base": "Gift link (t.me/nft/…)",
+        "nft_num": "Number (optional)",
+        "nft_model": "Model: link to another gift",
+        "nft_backdrop": "Backdrop: link to another gift",
+        "nft_pattern": "Pattern: link to another gift",
+        "nft_center": "Center (hex)",
+        "nft_edge": "Edge (hex)",
+        "nft_pattern_color": "Pattern (hex)",
+        "nft_issued": "Issued (optional)",
+        "nft_total": "Total supply (optional)",
+        "nft_price": "Price (optional)",
+        "nft_currency": "Price currency",
+        "nft_cap_in": "If sent to you ({name} is the sender)",
+        "nft_cap_out": "If you send it ({name} is the recipient)",
+        "nft_cap_in_default": "{name} sent you a gift",
+        "nft_cap_out_default": "You sent a gift to {name}",
+        "nft_cap_in_sub": "Clear the field to keep Telegram's caption",
+        "nft_cap_out_sub": "The name becomes a profile link",
+        "section_sender": "Sender",
+        "dir_from_them": "From them",
+        "dir_from_other": "From someone",
+        "dir_from_me": "From me",
+        "from_user_hint": "From: ID or @username",
+        "section_send": "Sending",
+        "count_label": "Of each",
+        "first_delay_label": "First delay, s",
+        "interval_label": "Interval, s",
+        "count_hint": "1",
+        "first_delay_hint": "0",
+        "interval_hint": "2",
+        "section_message": "Message",
+        "comment_same": "Same",
+        "comment_different": "Different",
+        "comment_field": "Message (optional)",
+        "comment_field_n": "Message %d",
+        "cancel": "Cancel",
+        "give": "Send",
+        "you": "You",
+        "gift_from": "%s sent you a gift worth %d ⭐",
+        "err_private_only": "gifts can only be added to a private chat",
+        "err_no_gifts_req": "gift list request is not available in this build",
+        "err_empty_response": "empty response",
+        "err_unknown": "unknown",
+        "err_parse_gifts": "could not parse the list: %s",
+        "err_request": "request error: %s",
+        "err_gift_fetch": "could not fetch gift “%s”: %s",
+        "err_no_gift_field": "response has no gift field",
+        "err_gift_build": "could not assemble the gift",
+        "err_build": "build error: %s",
+        "err_user_not_found": "user “%s” not found, enter a numeric ID",
+        "err_self_from_required": "in Saved Messages, specify who sent the gift (ID or @username)",
+        "err_pick_gift": "pick a gift from the list",
+        "err_total_range": "that makes %d gifts, the maximum is %d",
+        "pick_none": "You can pick several gifts",
+        "pick_info": "Types: %d · gifts in total: %d",
+        "pick_reset": "Reset",
+        "order_grouped": "Type by type",
+        "order_round": "Round robin",
+        "err_count_invalid": "count must be a whole number",
+        "err_count_range": "count must be between 1 and %d",
+        "err_delay_range": "delay must be a number from 0 to %d s",
+        "err_no_regular_class": "regular gift class not found in this build",
+        "err_open_chat_only": "open a private chat to send a gift",
+        "err_missing_classes": "classes not found: %s",
+        "err_paste_link": "paste a gift link",
+        "err_dialog_open": "could not open the dialog (%s): %s",
+        "err_dialog_create": "could not create a dialog: %s",
+        "err_callback": "callback error: %s",
+        "err_generic": "error: %s",
+        "err_rates": "could not fetch exchange rates, price left in %s",
+        "err_save_price": "could not set price: %s",
+        "err_price_number": "price must be a number, e.g. 12.5",
+        "err_no_price_field": "gift has no price field in this build: %s",
+        "err_no_attrs": "server returned no gift attributes",
+        "err_read_attrs": "could not read attributes: %s",
+        "err_step": "error at step “%s”: %s",
+        "err_reopen_chat": "leave the chat and open it again",
+        "err_click": "error: %s",
+        "dbg_regular_title": "Regular gift.\nChosen variant: %s\n\nAttempts:\n%s",
+        "dbg_no_variant": "none (text replaced)",
+        "dbg_server_nft": "NFT returned by server:\n",
+        "dbg_no_field": "no field",
+        "s_main": "General",
+        "s_lang": "Language",
+        "s_lang_items": ["Auto", "Русский", "English"],
+        "s_behavior": "Behavior",
+        "s_persist": "Save message to database",
+        "s_persist_sub": "Survives reopening the chat",
+        "s_thumbs": "Gift thumbnails in the list",
+        "s_thumbs_sub": "If the list is empty or glitchy, turn off to use emoji",
+        "s_fx_open": "Open NFT gift sheet immediately",
+        "s_fx_confetti": "Confetti",
+        "s_owner_avatar": "NFT owner avatar",
+        "s_owner_avatar_sub": "Off: “Owner” shows only the name, no avatar",
+        "s_debug": "Show raw server response",
+        "s_debug_sub": "Popup with supply, price and NFT wallet address — for debugging",
+        "s_menu": "Chat menu item (⋮)",
+        "s_menu_sub": "Turn off to remove it from the three-dot menu",
+        "clear_gifts": "Clear",
+        "clear_title": "Clear gifts?",
+        "clear_message": "Delete all gifts added by the plugin in this chat?",
+        "clear_all_message": "Delete gifts added by the plugin in all chats?",
+        "clear_none": "No gifts added by the plugin",
+        "clear_done": "Cleared gifts: %d",
+        "clear_reenter": "Cleared gifts: %d. Leave the chat and open it again to remove them from the screen",
+        "s_clear_all": "Clear all gifts",
+        "s_clear_all_sub": "Delete gifts added by the plugin in all chats",
+    },
+}
+
+
+def detect_app_lang():
+    try:
+        from org.telegram.messenger import LocaleController
+        code = str(LocaleController.getInstance().getCurrentLocale().getLanguage())
+        return "ru" if code.lower().startswith("ru") else "en"
+    except Exception:
+        return "en"
+
+
+def _tr(ru, en):
+    return ru if detect_app_lang() == "ru" else en
+
+
+class _Callback(dynamic_proxy(RequestDelegate)):
+    def __init__(self, fn, plugin=None):
+        super().__init__()
+        self.fn = fn
+        self.plugin = plugin
+
+    def run(self, response, error):
+        try:
+            self.fn(response, error)
+        except Exception as e:
+            if self.plugin is not None:
+                try:
+                    msg = self.plugin._t()["err_callback"] % repr(e)[:150]
+                except Exception:
+                    msg = _tr("ошибка в колбэке: %s", "callback error: %s") % repr(e)[:150]
+            else:
+                msg = _tr("ошибка в колбэке: %s", "callback error: %s") % repr(e)[:150]
+            _toast(msg)
+
+
+def _make_click(iface_name, fn):
+    iface = jclass(iface_name)
+
+    class _L(dynamic_proxy(iface)):
+        def __init__(self):
+            super().__init__()
+
+        def onClick(self, *args):
+            try:
+                fn()
+            except Exception as e:
+                _toast(_tr("ошибка: %s", "error: %s") % repr(e)[:150])
+
+    return _L()
+
+
+def _view_click(fn):
+    return _make_click("android.view.View$OnClickListener", fn)
+
+
+def _dialog_click(fn):
+    try:
+        iface = jclass("android.content.DialogInterface$OnClickListener")
+    except Exception:
+        return None
+
+    class _L(dynamic_proxy(iface)):
+        def __init__(self):
+            super().__init__()
+
+        def onClick(self, *args):
+            try:
+                fn()
+            except Exception as e:
+                _toast(_tr("ошибка: %s", "error: %s") % repr(e)[:150])
+
+    try:
+        return _L()
+    except Exception:
+        return None
+
+
+def _confirm(ctx, title, message, ok_text, on_ok, cancel_text):
+    last_error = None
+    for name in (
+        "org.telegram.ui.ActionBar.AlertDialog$Builder",
+        "android.app.AlertDialog$Builder",
+    ):
+        try:
+            b = jclass(name)(ctx)
+            b.setTitle(str(title))
+            b.setMessage(str(message))
+            b.setPositiveButton(str(ok_text), _dialog_click(on_ok))
+            b.setNegativeButton(str(cancel_text), _dialog_click(lambda: None))
+            b.show()
+            return True
+        except Exception as e:
+            last_error = e
+    _info("confirm dialog failed: " + repr(last_error)[:120])
+    return False
+
+
+def _text_watch(fn):
+    try:
+        iface = jclass("android.text.TextWatcher")
+    except Exception:
+        return None
+
+    class _W(dynamic_proxy(iface)):
+        def __init__(self):
+            super().__init__()
+
+        def beforeTextChanged(self, *args):
+            pass
+
+        def onTextChanged(self, *args):
+            pass
+
+        def afterTextChanged(self, *args):
+            try:
+                fn()
+            except Exception as e:
+                log("[visual_gift] text watcher: " + repr(e))
+
+    try:
+        return _W()
+    except Exception as e:
+        log("[visual_gift] text watcher failed: " + repr(e))
+        return None
+
+
+def _show_custom(ctx, view):
+    last_error = None
+    for name in (
+        "org.telegram.ui.ActionBar.AlertDialog$Builder",
+        "android.app.AlertDialog$Builder",
+    ):
+        try:
+            b = jclass(name)(ctx)
+            b.setView(view)
+            return b.show()
+        except Exception as e:
+            last_error = e
+            log("[visual_gift] dialog builder (%s) failed: %s" % (name, repr(e)))
+    prefix = _tr("не удалось создать диалог: ", "could not create a dialog: ")
+    raise Exception(prefix + repr(last_error)[:100])
+
+
+def _toast(text):
+    text = "VisualGift: " + str(text)
+    log("[visual_gift] " + text)
+
+    def show():
+        try:
+            from android.widget import Toast
+            from org.telegram.messenger import ApplicationLoader
+
+            Toast.makeText(ApplicationLoader.applicationContext, text, Toast.LENGTH_LONG).show()
+        except Exception as e:
+            log("[visual_gift] toast failed: " + repr(e))
+
+    try:
+        run_on_ui_thread(show)
+    except Exception as e:
+        log("[visual_gift] run_on_ui_thread failed: " + repr(e))
+
+
+def _info(text):
+    log("[visual_gift] " + str(text))
+
+
+def _parse_slug(text):
+    t = unquote((text or "").strip())
+    if not t:
+        return ""
+    m = re.search(r"nft/([^/?#\s]+)", t)
+    if m:
+        return m.group(1)
+    m = re.search(r"slug=([^&#\s]+)", t)
+    if m:
+        return m.group(1)
+    return t.split()[0].strip("/")
+
+
+def _slug_number(slug):
+    m = re.search(r"-(\d+)$", slug or "")
+    return int(m.group(1)) if m else None
+
+
+def _hex_to_int(value, default):
+    try:
+        return int(value.strip().lstrip("#"), 16) & 0xFFFFFF
+    except Exception:
+        return default
+
+
+def _parse_count(text, default=1):
+    raw = str(text or "").strip()
+    if not raw:
+        return default
+    if not re.fullmatch(r"\d+", raw):
+        return None
+    value = int(raw)
+    if value < 1 or value > MAX_GIFTS:
+        return None
+    return value
+
+
+def _preview_count(text):
+    m = re.search(r"\d+", str(text or ""))
+    if not m:
+        return 1
+    return max(1, min(MAX_GIFTS, int(m.group(0))))
+
+
+def _parse_delay(text, default=0.0):
+    raw = str(text or "").strip().replace(",", ".")
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except Exception:
+        return None
+    if value < 0 or value > MAX_DELAY:
+        return None
+    return value
+
+
+def _fmt_num(value):
+    value = float(value)
+    if abs(value - round(value)) < 1e-9:
+        return str(int(round(value)))
+    return ("%.3f" % value).rstrip("0").rstrip(".")
+
+
+def _normalize_comments(comments, count, fallback=""):
+    if comments is None:
+        items = [fallback]
+    elif isinstance(comments, str):
+        items = [comments]
+    else:
+        items = [str(c or "") for c in list(comments)]
+    if not items:
+        items = [fallback or ""]
+    if len(items) < count:
+        items.extend([items[-1]] * (count - len(items)))
+    return items[:count]
+
+
+def _describe(obj):
+    try:
+        k = obj.getClass()
+        lists = []
+        for f in k.getFields():
+            try:
+                v = f.get(obj)
+                if v is not None and hasattr(v, "size"):
+                    lists.append("%s[%d]" % (str(f.getName()), v.size()))
+            except Exception:
+                continue
+        return str(k.getName()).split(".")[-1].split("$")[-1] + " | lists: " + (", ".join(lists) or "none")
+    except Exception as e:
+        return "describe failed: " + repr(e)
+
+
+# валюты цены NFT: (символ, ISO-код)
+_CURRENCIES = [("$", "USD"), ("€", "EUR"), ("₽", "RUB"), ("₴", "UAH")]
+
+
+_rates = {"t": 0.0, "data": None}
+
+
+def _get_rates():
+    now = time.time()
+    if _rates["data"] and now - _rates["t"] < 3600:
+        return _rates["data"]
+    import json
+    import urllib.request
+
+    for url in (
+        "https://open.er-api.com/v6/latest/USD",
+        "https://api.exchangerate-api.com/v4/latest/USD",
+    ):
+        try:
+            with urllib.request.urlopen(url, timeout=8) as r:
+                d = json.loads(r.read().decode("utf-8"))
+            rates = d.get("rates")
+            if rates:
+                _rates["t"] = now
+                _rates["data"] = rates
+                return rates
+        except Exception as e:
+            log("[visual_gift] rates (%s): %s" % (url, repr(e)[:100]))
+    return _rates["data"]
+
+
+def _convert(amount_minor, src, dst):
+    rates = _get_rates()
+    if not rates or src not in rates or dst not in rates:
+        return None
+    return int(round(amount_minor / float(rates[src]) * float(rates[dst])))
+
+
+def _argb(a, rgb):
+    v = ((a & 0xFF) << 24) | (rgb & 0xFFFFFF)
+    return v - (1 << 32) if v >= (1 << 31) else v
+
+
+def _alpha(color, a):
+    return _argb(a, color & 0xFFFFFF)
+
+
+def _mix(fg, bg, a):
+    k = max(0, min(255, int(a))) / 255.0
+    fr, fg_, fb = (fg >> 16) & 0xFF, (fg >> 8) & 0xFF, fg & 0xFF
+    br, bg_, bb = (bg >> 16) & 0xFF, (bg >> 8) & 0xFF, bg & 0xFF
+    r = int(round(fr * k + br * (1.0 - k)))
+    g = int(round(fg_ * k + bg_ * (1.0 - k)))
+    b = int(round(fb * k + bb * (1.0 - k)))
+    return _argb(0xFF, (r << 16) | (g << 8) | b)
+
+
+def _rounded(color, radius, stroke_color=None, stroke=0):
+    g = GradientDrawable()
+    g.setColor(color)
+    g.setCornerRadius(float(radius))
+    if stroke and stroke_color is not None:
+        g.setStroke(int(stroke), stroke_color)
+    return g
+
+
+def _theme_colors():
+    d = {
+        "text": _argb(0xFF, 0x000000),
+        "hint": _argb(0xFF, 0x8A8A8E),
+        "accent": _argb(0xFF, 0x3390EC),
+        "on_accent": _argb(0xFF, 0xFFFFFF),
+        "bg": _argb(0xFF, 0xFFFFFF),
+    }
+    try:
+        Theme = jclass("org.telegram.ui.ActionBar.Theme")
+    except Exception:
+        Theme = None
+    if Theme is not None:
+        mapping = (
+            ("text", ("key_dialogTextBlack", "key_windowBackgroundWhiteBlackText")),
+            ("hint", ("key_dialogTextGray2", "key_windowBackgroundWhiteGrayText2")),
+            ("accent", ("key_featuredStickers_addButton",)),
+            ("on_accent", ("key_featuredStickers_buttonText",)),
+            ("bg", ("key_dialogBackground", "key_windowBackgroundWhite")),
+        )
+        for name, keys in mapping:
+            for key in keys:
+                try:
+                    value = int(Theme.getColor(getattr(Theme, key)))
+                except Exception:
+                    continue
+                if value & 0xFF000000:
+                    d[name] = value
+                    break
+    bg = d["bg"]
+    text = d["text"]
+    accent = d["accent"]
+    d["surface"] = _mix(text, bg, 0x12)
+    d["surface_soft"] = _mix(text, bg, 0x0A)
+    d["selected"] = _mix(accent, bg, 0x26)
+    d["hint_soft"] = _mix(d["hint"], bg, 0xD8)
+    return d
+
+
+_PREFIXES = [
+    "org.telegram.tgnet.TLRPC$",
+    "org.telegram.tgnet.tl.TL_stars$",
+    "org.telegram.tgnet.tl.TL_payments$",
+    "org.telegram.tgnet.tl.TL_account$",
+]
+_cache = {}
+
+
+def _cls(key, *names):
+    if key in _cache:
+        return _cache[key]
+    found = None
+    for prefix in _PREFIXES:
+        for n in names:
+            try:
+                found = jclass(prefix + n)
+                break
+            except Exception:
+                continue
+        if found is not None:
+            break
+    _cache[key] = found
+    return found
+
+
+def _classes():
+    return {
+        "request": _cls("request", "TL_payments_getUniqueStarGift", "getUniqueStarGift", "TL_getUniqueStarGift"),
+        "action": _cls("action", "TL_messageActionStarGiftUnique", "messageActionStarGiftUnique"),
+        "gift_action": _cls("gift_action", "TL_messageActionStarGift", "messageActionStarGift"),
+    }
+
+
+def _on_storage(account, fn):
+    storage = MessagesStorage.getInstance(account)
+
+    class _R(dynamic_proxy(jclass("java.lang.Runnable"))):
+        def __init__(self):
+            super().__init__()
+
+        def run(self):
+            try:
+                fn(storage.getDatabase())
+            except Exception as e:
+                log("[visual_gift] storage: " + repr(e))
+                fn(None)
+
+    storage.getStorageQueue().postRunnable(_R())
+
+
+def _read_messages(db, sql):
+    out = []
+    cursor = db.queryFinalized(sql)
+    try:
+        while cursor.next():
+            data = cursor.byteBufferValue(1)
+            if data is None:
+                continue
+            try:
+                msg = TLRPC.Message.TLdeserialize(data, data.readInt32(False), False)
+                if msg is not None:
+                    mid = int(cursor.intValue(2))
+                    out.append((int(cursor.longValue(0)), mid, msg))
+            except Exception as e:
+                log("[visual_gift] read message: " + repr(e)[:100])
+            finally:
+                data.reuse()
+    finally:
+        cursor.dispose()
+    return out
+
+
+def _is_gift_message(msg):
+    try:
+        return "stargift" in str(msg.action.getClass().getSimpleName()).lower()
+    except Exception:
+        return False
+
+
+def _cache_path():
+    from org.telegram.messenger import ApplicationLoader
+
+    return os.path.join(str(ApplicationLoader.getFilesDirFixed().getAbsolutePath()), "visual_gift_cache.txt")
+
+
+def _read_cached_gifts():
+    out = {}
+    try:
+        SerializedData = jclass("org.telegram.tgnet.SerializedData")
+        StarGift = jclass("org.telegram.tgnet.tl.TL_stars$StarGift")
+        with open(_cache_path(), "r") as f:
+            lines = f.read().split()
+        for line in lines:
+            try:
+                data = SerializedData(bytes.fromhex(line))
+                gift = StarGift.TLdeserialize(data, data.readInt32(False), False)
+                info = _gift_info(gift) if gift is not None else None
+                if info is not None:
+                    out[int(gift.id)] = info
+            except Exception as e:
+                log("[visual_gift] cached gift: " + repr(e)[:100])
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        log("[visual_gift] cache read: " + repr(e)[:100])
+    return out
+
+
+def _write_cached_gifts(infos):
+    try:
+        SerializedData = jclass("org.telegram.tgnet.SerializedData")
+        lines = []
+        for info in infos:
+            try:
+                data = SerializedData()
+                info["raw"].serializeToStream(data)
+                lines.append(bytes((b & 0xFF) for b in data.toByteArray()).hex())
+            except Exception as e:
+                log("[visual_gift] cache gift: " + repr(e)[:100])
+        with open(_cache_path(), "w") as f:
+            f.write("\n".join(lines))
+    except Exception as e:
+        log("[visual_gift] cache write: " + repr(e)[:100])
+
+
+def _gift_info(g):
+    """Обычный подарок из каталога; NFT-подарки сюда не попадают."""
+    try:
+        if "unique" in str(g.getClass().getSimpleName()).lower():
+            return None
+    except Exception:
+        pass
+    doc = None
+    try:
+        doc = g.sticker
+    except Exception:
+        pass
+    stars = 0
+    try:
+        stars = int(g.stars)
+    except Exception:
+        pass
+    title = ""
+    try:
+        title = str(g.title or "")
+    except Exception:
+        pass
+    total = remains = None
+    try:
+        total = int(g.availability_total)
+    except Exception:
+        pass
+    try:
+        remains = int(g.availability_remains)
+    except Exception:
+        pass
+    emoji = "🎁"
+    try:
+        attrs = doc.attributes
+        for i in range(attrs.size()):
+            try:
+                alt = attrs.get(i).alt
+                if alt:
+                    emoji = str(alt)
+                    break
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return {
+        "raw": g, "doc": doc, "stars": stars, "title": title,
+        "emoji": emoji, "total": total, "remains": remains,
+    }
+
+
+class _Ui:
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.density = float(ctx.getResources().getDisplayMetrics().density)
+        self.c = _theme_colors()
+
+    def dp(self, v):
+        return int(v * self.density + 0.5)
+
+    def add(self, parent, view, w=-2, h=-2, l=0, t=0, r=0, b=0, weight=None):
+        if weight is None:
+            lp = LinearLayout.LayoutParams(w, h)
+        else:
+            lp = LinearLayout.LayoutParams(w, h, float(weight))
+        lp.setMargins(self.dp(l), self.dp(t), self.dp(r), self.dp(b))
+        parent.addView(view, lp)
+        return view
+
+    def label(self, text, size=14, color=None, bold=False, center=False):
+        tv = TextView(self.ctx)
+        tv.setText(str(text))
+        tv.setTextSize(2, float(size))
+        tv.setTextColor(self.c["text"] if color is None else color)
+        if bold:
+            tv.setTypeface(Typeface.DEFAULT_BOLD)
+        if center:
+            tv.setGravity(17)
+        return tv
+
+    def section(self, text):
+        return self.label(text, 11, self.c["hint"], bold=True)
+
+    def field(self, hint, default="", multiline=False):
+        et = EditText(self.ctx)
+        et.setHint(str(hint))
+        et.setText("" if default is None else str(default))
+        et.setTextSize(2, 15.0)
+        et.setTextColor(self.c["text"])
+        et.setHintTextColor(self.c["hint_soft"])
+        et.setBackground(_rounded(self.c["surface"], self.dp(8)))
+        et.setPadding(self.dp(12), self.dp(9), self.dp(12), self.dp(9))
+        if multiline:
+            et.setSingleLine(False)
+            et.setMinLines(2)
+        else:
+            et.setSingleLine(True)
+        return et
+
+    def segment(self, labels, selected, on_pick, size=14):
+        box = LinearLayout(self.ctx)
+        box.setOrientation(LinearLayout.HORIZONTAL)
+        items = []
+
+        def paint(sel):
+            for i, tv in enumerate(items):
+                if i == sel:
+                    tv.setBackground(_rounded(self.c["selected"], self.dp(18)))
+                    tv.setTextColor(self.c["accent"])
+                else:
+                    tv.setBackground(_rounded(_argb(0, 0x000000), self.dp(18)))
+                    tv.setTextColor(self.c["hint"])
+
+        def make(i, text):
+            tv = self.label(text, size, self.c["hint"], bold=True, center=True)
+            tv.setPadding(self.dp(10), self.dp(8), self.dp(10), self.dp(8))
+
+            def clicked():
+                paint(i)
+                on_pick(i)
+
+            tv.setOnClickListener(_view_click(clicked))
+            items.append(tv)
+            self.add(box, tv, w=0, h=-2, l=2, r=2, weight=1.0)
+
+        for i, text in enumerate(labels):
+            make(i, text)
+        paint(selected)
+        return box
+
+
+MENU_ITEM_ID = "visual_gift_chat_menu"
+
+
+class VisualGiftPlugin(BasePlugin):
+    _gifts = None
+
+    def _lang(self):
+        try:
+            mode = int(self.get_setting("lang", 0))
+        except Exception:
+            mode = 0
+        if mode == 1:
+            return "ru"
+        if mode == 2:
+            return "en"
+        return detect_app_lang()
+
+    def _t(self):
+        return I18N[self._lang()]
+
+    def on_plugin_load(self):
+        self.menu_item_id = None
+        try:
+            if self.get_setting("menu_item", True):
+                self._register_menu()
+        except Exception as e:
+            log("[visual_gift] menu item init failed: " + repr(e))
+
+    def _register_menu(self):
+        if getattr(self, "menu_item_id", None):
+            return
+        try:
+            try:
+                self.remove_menu_item(MENU_ITEM_ID)
+            except Exception:
+                pass
+            self.menu_item_id = self.add_menu_item(
+                MenuItemData(
+                    menu_type=MenuItemType.CHAT_ACTION_MENU,
+                    text=self._t()["menu_title"],
+                    icon="msg_gift_premium",
+                    item_id=MENU_ITEM_ID,
+                    on_click=self._on_menu_click,
+                )
+            )
+        except Exception as e:
+            log("[visual_gift] menu item failed: " + repr(e))
+
+    def _unregister_menu(self):
+        if not getattr(self, "menu_item_id", None):
+            return
+        try:
+            self.remove_menu_item(MENU_ITEM_ID)
+        except Exception:
+            try:
+                self.remove_menu_item(self.menu_item_id)
+            except Exception as e:
+                log("[visual_gift] menu item remove failed: " + repr(e))
+        self.menu_item_id = None
+
+    def _on_menu_switch(self, value):
+        if value:
+            self._register_menu()
+        else:
+            self._unregister_menu()
+
+    def _current_chat_id(self):
+        """ID текущего открытого чата (положительный только у личного чата)."""
+        try:
+            return int(get_last_fragment().getDialogId())
+        except Exception:
+            return 0
+
+    def _on_menu_click(self, context=None):
+        dialog_id = 0
+        try:
+            if context:
+                for key in ("dialog_id", "dialogId"):
+                    try:
+                        value = int(context.get(key, 0))
+                    except Exception:
+                        value = 0
+                    if value:
+                        dialog_id = value
+                        break
+        except Exception:
+            dialog_id = 0
+        run_on_ui_thread(lambda: self._show_dialog(dialog_id))
+
+    # ID созданных плагином сообщений храним в настройках по чатам — по ним работает очистка.
+    def _gift_ids_key(self, peer_uid):
+        return "gift_ids_%d" % int(peer_uid)
+
+    def _parse_id_list(self, raw):
+        out = []
+        for part in str(raw or "").split(","):
+            part = part.strip()
+            if not part:
+                continue
+            try:
+                value = int(part)
+            except Exception:
+                continue
+            if value not in out:
+                out.append(value)
+        return out
+
+    def _gift_ids(self, peer_uid):
+        try:
+            return self._parse_id_list(self.get_setting(self._gift_ids_key(peer_uid), ""))
+        except Exception:
+            return []
+
+    def _gift_peers(self):
+        try:
+            return self._parse_id_list(self.get_setting("gift_peers", ""))
+        except Exception:
+            return []
+
+    def _remember_gift(self, peer_uid, msg_id):
+        try:
+            peer = int(peer_uid)
+            mid = int(msg_id)
+            key = self._gift_ids_key(peer)
+            ids = self._gift_ids(peer)
+            if mid not in ids:
+                ids.append(mid)
+            self.set_setting(key, ",".join(str(x) for x in ids))
+            peers = self._gift_peers()
+            if peer not in peers:
+                peers.append(peer)
+                self.set_setting("gift_peers", ",".join(str(x) for x in peers))
+        except Exception as e:
+            _info("remember gift: " + repr(e)[:120])
+
+    def _forget_gift_peer(self, peer_uid):
+        try:
+            peer = int(peer_uid)
+            self.set_setting(self._gift_ids_key(peer), "")
+            peers = [x for x in self._gift_peers() if x != peer]
+            self.set_setting("gift_peers", ",".join(str(x) for x in peers))
+        except Exception:
+            pass
+
+    def _delete_local_messages(self, account, peer_uid, ids):
+        # Основной путь — штатное удаление; запасной — чистка базы и уведомление вручную.
+        if not ids:
+            return 0
+        arr = ArrayList()
+        for value in ids:
+            arr.add(jclass("java.lang.Integer")(int(value)))
+        peer = int(peer_uid)
+        try:
+            MessagesController.getInstance(account).deleteMessages(
+                arr, None, None, jlong(peer), 0, False, 0, True
+            )
+        except Exception as e:
+            _info("delete messages: " + repr(e)[:200])
+            try:
+                storage = MessagesStorage.getInstance(account)
+                storage.markMessagesAsDeleted(jlong(peer), arr, True, False, 0, 0)
+                storage.updateDialogsWithDeletedMessages(jlong(peer), jlong(0), arr, None)
+                NotificationCenter.getInstance(account).postNotificationName(
+                    NotificationCenter.messagesDeleted,
+                    arr, jclass("java.lang.Long")(jlong(0)), jclass("java.lang.Boolean")(False),
+                )
+            except Exception as e2:
+                _toast(self._t()["err_generic"] % repr(e2)[:150])
+                return 0
+        return len(ids)
+
+    def _clear_gifts(self, peer_uid=0):
+        T = self._t()
+        account = UserConfig.selectedAccount
+        peer = int(peer_uid or 0)
+        found = {}
+        for p in ([peer] if peer else self._gift_peers()):
+            ids = self._gift_ids(p)
+            if ids:
+                found[p] = set(ids)
+        # Дополнительно подхватываем старые локальные подарки (mid < 0), не попавшие в учёт.
+        where = ("uid = %d" % peer) if peer else "uid > 0"
+
+        def done():
+            total = 0
+            cleared = []
+            for p, ids in found.items():
+                n = self._delete_local_messages(account, p, sorted(ids))
+                if n:
+                    total += n
+                    cleared.append(p)
+                    self._forget_gift_peer(p)
+            if not total:
+                _toast(T["clear_none"])
+                return
+            current = self._current_chat_id()
+
+            def refresh():
+                if current in cleared and self._reopen_chat(current):
+                    _toast(T["clear_done"] % total)
+                else:
+                    _toast(T["clear_reenter"] % total)
+
+            run_on_ui_thread(refresh, 250)
+
+        def scan(db):
+            try:
+                if db is not None:
+                    sql = "SELECT uid, data, mid FROM messages_v2 WHERE %s AND mid < 0" % where
+                    for uid, mid, msg in _read_messages(db, sql):
+                        if _is_gift_message(msg):
+                            found.setdefault(uid, set()).add(mid)
+            finally:
+                run_on_ui_thread(done)
+
+        _on_storage(account, scan)
+
+    def _reopen_chat(self, peer_uid):
+        try:
+            args = jclass("android.os.Bundle")()
+            args.putLong("user_id", jlong(int(peer_uid)))
+            chat = jclass("org.telegram.ui.ChatActivity")(args)
+            return bool(get_last_fragment().presentFragment(chat, True))
+        except Exception as e:
+            _info("reopen chat: " + repr(e)[:150])
+            return False
+
+    def _load_gifts(self, cb):
+        T = self._t()
+        if VisualGiftPlugin._gifts:
+            cb(VisualGiftPlugin._gifts, None)
+            return
+        req_cls = _cls("gifts_req", "TL_payments_getStarGifts", "TL_getStarGifts", "getStarGifts")
+        if req_cls is None:
+            cb(None, T["err_no_gifts_req"])
+            return
+
+        def on(resp, err):
+            try:
+                if err is not None or resp is None:
+                    try:
+                        reason = str(err.text) if err is not None else T["err_empty_response"]
+                    except Exception:
+                        reason = T["err_unknown"]
+                    run_on_ui_thread(lambda r=reason: cb(None, r))
+                    return
+                lst = resp.gifts
+                out = []
+                for i in range(lst.size()):
+                    info = _gift_info(lst.get(i))
+                    if info is not None:
+                        out.append(info)
+                # Кэш дополняет серверный список подарками, которых в каталоге уже нет.
+                cached = _read_cached_gifts()
+                for info in out:
+                    cached.pop(int(info["raw"].id), None)
+                for info in cached.values():
+                    info["extra"] = True
+                    out.append(info)
+                VisualGiftPlugin._gifts = out
+                _write_cached_gifts(out)
+                run_on_ui_thread(lambda: cb(out, None))
+            except Exception as ex:
+                reason = T["err_parse_gifts"] % repr(ex)[:80]
+                run_on_ui_thread(lambda r=reason: cb(None, r))
+
+        try:
+            req = req_cls()
+            try:
+                req.hash = 0
+            except Exception:
+                pass
+            ConnectionsManager.getInstance(UserConfig.selectedAccount).sendRequest(req, _Callback(on, self))
+        except Exception as e:
+            cb(None, T["err_request"] % repr(e)[:100])
+
+    def _show_dialog(self, dialog_id):
+        stage = "context"
+        T = self._t()
+        try:
+            if not dialog_id:
+                dialog_id = self._current_chat_id()
+            if not dialog_id or dialog_id < 0:
+                _toast(T["err_private_only"])
+                return
+
+            frag = get_last_fragment()
+            try:
+                ctx = frag.getParentActivity()
+            except Exception:
+                ctx = None
+            if ctx is None:
+                ctx = jclass("org.telegram.ui.LaunchActivity").instance
+
+            ui = _Ui(ctx)
+            dp = ui.dp
+            c = ui.c
+
+            stage = "theme"
+            account = UserConfig.selectedAccount
+            try:
+                me = int(UserConfig.getInstance(account).getClientUserId())
+            except Exception:
+                me = 0
+            is_self = bool(dialog_id) and dialog_id == me
+
+            def saved(key, default):
+                try:
+                    v = self.get_setting(key, default)
+                    if v is None:
+                        return default
+                    return str(v)
+                except Exception:
+                    return default
+
+            try:
+                cur_idx = int(saved("cur_idx", "0"))
+            except Exception:
+                cur_idx = 0
+            if not (0 <= cur_idx < len(_CURRENCIES)):
+                cur_idx = 0
+            state = {
+                "tab": "nft" if saved("last_tab", "regular") == "nft" else "regular",
+                "gifts": [],  # выбранные обычные подарки, в порядке выбора
+                "order": "round" if saved("gift_order", "grouped") == "round" else "grouped",
+                "outgoing": bool(self.get_setting("outgoing", False)),
+                "cur": cur_idx,
+                "comment_mode": "different" if saved("comment_mode", "same") == "different" else "same",
+            }
+            holder = {"dlg": None}
+
+            stage = "root"
+            root = LinearLayout(ctx)
+            root.setOrientation(LinearLayout.VERTICAL)
+            root.setPadding(dp(20), dp(18), dp(20), dp(12))
+
+            ui.add(root, ui.label(T["menu_title"], 20, c["text"], bold=True), w=-1)
+            ui.add(root, ui.label(T["subtitle"], 13, c["hint"]), w=-1, t=2)
+
+            def on_tab(i):
+                state["tab"] = "regular" if i == 0 else "nft"
+                show_tab()
+                sync = holder.get("sync")
+                if sync is not None:
+                    sync()
+
+            tab_segment = ui.segment(
+                [T["tab_regular"], T["tab_nft"]],
+                0 if state["tab"] == "regular" else 1,
+                on_tab,
+            )
+            ui.add(root, tab_segment, w=-1, t=12)
+
+            metrics = ctx.getResources().getDisplayMetrics()
+            screen_dp = int(float(metrics.heightPixels) / max(1.0, ui.density))
+            total_h = dp(max(290, min(465, int(screen_dp * 0.58))))
+            options_h = dp(max(115, min(185, int(screen_dp * 0.22))))
+            regular_h = max(dp(195), total_h - options_h - dp(8))
+
+            regular_host = LinearLayout(ctx)
+            regular_host.setOrientation(LinearLayout.VERTICAL)
+            ui.add(root, regular_host, w=-1, h=regular_h, t=10)
+
+            options_scroll = ScrollView(ctx)
+            options_box = LinearLayout(ctx)
+            options_box.setOrientation(LinearLayout.VERTICAL)
+            options_scroll.addView(options_box)
+            ui.add(root, options_scroll, w=-1, h=options_h, t=8)
+
+            nft_scroll = ScrollView(ctx)
+            nft_box = LinearLayout(ctx)
+            nft_box.setOrientation(LinearLayout.VERTICAL)
+            nft_scroll.addView(nft_box)
+            ui.add(root, nft_scroll, w=-1, h=total_h, t=10)
+
+            stage = "regular panel"
+            reg = LinearLayout(ctx)
+            reg.setOrientation(LinearLayout.VERTICAL)
+            grid_scroll = ScrollView(ctx)
+            grid = LinearLayout(ctx)
+            grid.setOrientation(LinearLayout.VERTICAL)
+            grid_scroll.addView(grid)
+            grid_h = max(dp(70), regular_h - dp(84))
+            ui.add(reg, grid_scroll, w=-1, h=grid_h)
+            pick_row = LinearLayout(ctx)
+            pick_row.setOrientation(LinearLayout.HORIZONTAL)
+            pick_row.setGravity(16)
+            pick_label = ui.label(T["pick_none"], 12, c["hint"])
+            ui.add(pick_row, pick_label, w=0, weight=1.0)
+            pick_reset = ui.label(T["pick_reset"], 12, c["accent"], bold=True)
+            pick_reset.setPadding(dp(8), dp(4), dp(4), dp(4))
+            ui.add(pick_row, pick_reset)
+            ui.add(reg, pick_row, w=-1, h=dp(24), t=4)
+            status = ui.label(T["loading_gifts"], 14, c["hint"], center=True)
+            status.setPadding(0, dp(32), 0, dp(32))
+            ui.add(grid, status, w=-1)
+            gift_src_et = ui.field("@username", saved("gift_source", ""))
+            find_btn = ui.label("🔍", 18, c["accent"], center=True)
+            find_btn.setBackground(_rounded(c["selected"], dp(8)))
+            find_btn.setPadding(dp(14), dp(7), dp(14), dp(7))
+            find_row = LinearLayout(ctx)
+            find_row.setOrientation(LinearLayout.HORIZONTAL)
+            find_row.setGravity(16)
+            ui.add(find_row, gift_src_et, w=0, weight=1.0, r=6)
+            ui.add(find_row, find_btn)
+            ui.add(reg, find_row, w=-1, t=6)
+            ui.add(regular_host, reg, w=-1)
+
+            cards = []
+
+            def picked_index(info):
+                gid = int(info["raw"].id)
+                for n, other in enumerate(state["gifts"]):
+                    if int(other["raw"].id) == gid:
+                        return n
+                return -1
+
+            def repaint_cards():
+                for card, price, info in cards:
+                    n = picked_index(info)
+                    stars = "⭐ " + str(info["stars"])
+                    if n >= 0:
+                        card.setBackground(
+                            _rounded(c["selected"], dp(12), c["accent"], dp(2))
+                        )
+                        price.setText("#%d · %s" % (n + 1, stars))
+                    else:
+                        card.setBackground(_rounded(_argb(0, 0x000000), dp(12)))
+                        price.setText(stars)
+
+            def selection_changed():
+                repaint_cards()
+                sync = holder.get("sync")
+                if sync is not None:
+                    sync()
+
+            def pick_gift(info):
+                n = picked_index(info)
+                if n >= 0:
+                    del state["gifts"][n]
+                else:
+                    state["gifts"].append(info)
+                selection_changed()
+
+            def reset_picks():
+                del state["gifts"][:]
+                selection_changed()
+
+            pick_reset.setOnClickListener(_view_click(reset_picks))
+
+            def build_thumb(info):
+                if not self.get_setting("thumbs", True) or info.get("doc") is None:
+                    return None
+                try:
+                    from java import cast
+
+                    BIV = jclass("org.telegram.ui.Components.BackupImageView")
+                    IL = jclass("org.telegram.messenger.ImageLocation")
+                    Drawable = jclass("android.graphics.drawable.Drawable")
+                    iv = BIV(ctx)
+                    iv.setImage(IL.getForDocument(info["doc"]), "64_64", cast(Drawable, None), info["raw"])
+                    return iv
+                except Exception as e:
+                    _info("thumb: " + repr(e)[:120])
+                    return None
+
+            def build_card(info):
+                card = LinearLayout(ctx)
+                card.setOrientation(LinearLayout.VERTICAL)
+                card.setGravity(17)
+                card.setPadding(dp(4), dp(5), dp(4), dp(5))
+                thumb = build_thumb(info)
+                if thumb is not None:
+                    ui.add(card, thumb, w=dp(44), h=dp(44))
+                else:
+                    ui.add(card, ui.label(info["emoji"], 28, c["text"], center=True), h=dp(44), w=dp(44))
+                price = ui.label("⭐ " + str(info["stars"]), 12, c["text"], bold=True, center=True)
+                ui.add(card, price, t=2)
+                card.setOnClickListener(_view_click(lambda i=info: pick_gift(i)))
+                return card, price
+
+            def fill_gifts(gifts, err):
+                try:
+                    grid.removeAllViews()
+                    del cards[:]
+                    if not gifts:
+                        msg = ui.label(err or T["no_gifts"], 14, c["hint"], center=True)
+                        msg.setPadding(dp(8), dp(40), dp(8), dp(40))
+                        ui.add(grid, msg, w=-1)
+                        return
+                    row = None
+                    # подарки, которых нет в магазине, показываем первыми
+                    gifts = sorted(gifts, key=lambda i: not i.get("extra"))
+                    for idx, info in enumerate(gifts):
+                        if idx % 3 == 0:
+                            row = LinearLayout(ctx)
+                            row.setOrientation(LinearLayout.HORIZONTAL)
+                            ui.add(grid, row, w=-1, b=6)
+                        card, price = build_card(info)
+                        ui.add(row, card, w=0, h=dp(86), l=3, r=3, weight=1.0)
+                        cards.append((card, price, info))
+                    rest = (3 - len(gifts) % 3) % 3
+                    for _ in range(rest):
+                        ui.add(row, View(ctx), w=0, h=dp(1), l=3, r=3, weight=1.0)
+                    repaint_cards()
+                except Exception as e:
+                    _info("fill_gifts: " + repr(e))
+
+            def redraw(added):
+                if added:
+                    fill_gifts(VisualGiftPlugin._gifts, None)
+
+            def first_load(gifts, err):
+                fill_gifts(gifts, err)
+                if gifts:
+                    # свой профиль и профиль собеседника проверяем автоматически
+                    self._add_profile_gifts(account, [me, dialog_id], redraw)
+
+            self._load_gifts(first_load)
+
+            def search_source():
+                name = str(gift_src_et.getText().toString()).strip().split("/")[-1].lstrip("@")
+                if not name:
+                    return
+
+                def with_uid(uid):
+                    if not uid:
+                        _toast(T["err_user_not_found"] % name[:30])
+                        return
+
+                    def done(added):
+                        redraw(added)
+                        if added:
+                            grid_scroll.scrollTo(0, 0)
+                        _toast(T["gifts_added"] % added if added else T["gifts_none_new"])
+
+                    self._add_profile_gifts(account, [uid], done)
+
+                self._resolve_online(account, name, with_uid)
+
+            find_btn.setOnClickListener(_view_click(search_source))
+
+            stage = "NFT panel"
+            fields = {}
+            extra_fields = {}
+
+            def add_field(key, hint, default, target=None):
+                et = ui.field(hint, default)
+                ui.add(nft_box, et, w=-1, b=8)
+                (target if target is not None else fields)[key] = et
+                return et
+
+            def add_sec(key, top=12):
+                ui.add(nft_box, ui.section(T[key]), w=-1, t=top, b=6)
+
+            add_sec("nft_sec_gift", 0)
+            add_field("base", T["nft_base"], saved("base_slug", ""))
+            add_field("num", T["nft_num"], saved("num", ""))
+
+            add_sec("nft_sec_look")
+            add_field("model", T["nft_model"], saved("model_slug", ""))
+            add_field("backdrop", T["nft_backdrop"], saved("backdrop_slug", ""))
+            add_field("pattern", T["nft_pattern"], saved("pattern_slug", ""))
+
+            add_sec("nft_sec_colors")
+            for key, hint_key, setting_key in (
+                ("center_color", "nft_center", "center_color"),
+                ("edge_color", "nft_edge", "edge_color"),
+                ("pattern_color", "nft_pattern_color", "pattern_color"),
+            ):
+                et = ui.field(T[hint_key], saved(setting_key, ""))
+                extra_fields[key] = et
+                ui.add(nft_box, et, w=-1, b=8)
+
+            add_sec("nft_sec_stats")
+            add_field("issued", T["nft_issued"], saved("issued", ""))
+            add_field("total", T["nft_total"], saved("total", ""))
+            add_field("price", T["nft_price"], saved("price", ""))
+            ui.add(nft_box, ui.label(T["nft_currency"], 11, c["hint"], bold=True), t=2, b=4)
+
+            def on_cur(i):
+                state["cur"] = i
+
+            ui.add(
+                nft_box,
+                ui.segment([sym + " " + code for sym, code in _CURRENCIES], state["cur"], on_cur, size=13),
+                w=-1,
+                b=10,
+            )
+
+            add_sec("nft_sec_caption")
+            add_field("cap_in", T["nft_cap_in"], saved("cap_in", T["nft_cap_in_default"]), extra_fields)
+            ui.add(nft_box, ui.label(T["nft_cap_in_sub"], 10, c["hint"]), w=-1, b=8)
+            add_field("cap_out", T["nft_cap_out"], saved("cap_out", T["nft_cap_out_default"]), extra_fields)
+            ui.add(nft_box, ui.label(T["nft_cap_out_sub"], 10, c["hint"]), w=-1, b=4)
+
+            options_parent = {"view": options_scroll}
+
+            def move_options(nft_mode):
+                target = nft_box if nft_mode else options_scroll
+                current = options_parent["view"]
+                if current is target:
+                    return
+                if current is not None:
+                    try:
+                        current.removeView(options_box)
+                    except Exception:
+                        pass
+                if target is nft_box:
+                    ui.add(nft_box, options_box, w=-1, t=12)
+                else:
+                    ui.add(options_scroll, options_box, w=-1)
+                options_parent["view"] = target
+
+            def show_tab():
+                is_nft = state["tab"] == "nft"
+                if is_nft:
+                    regular_host.setVisibility(8)   # GONE
+                    options_scroll.setVisibility(8)
+                    nft_scroll.setVisibility(0)     # VISIBLE
+                else:
+                    nft_scroll.setVisibility(8)
+                    regular_host.setVisibility(0)
+                    options_scroll.setVisibility(0)
+                move_options(is_nft)
+
+            show_tab()
+
+            # ---- кто дарит ----
+            ui.add(options_box, ui.section(T["section_sender"]), w=-1, t=4, b=6)
+
+            def on_dir(i):
+                state["outgoing"] = i == 1
+
+            dir_labels = [
+                T["dir_from_other"] if is_self else T["dir_from_them"],
+                T["dir_from_me"],
+            ]
+            ui.add(
+                options_box,
+                ui.segment(dir_labels, 1 if state["outgoing"] else 0, on_dir, size=13),
+                w=-1,
+            )
+            from_et = None
+            if is_self:
+                # в «Избранном» собеседника нет, поэтому отправителя подарка указываем вручную
+                from_et = ui.field(T["from_user_hint"], saved("from_user", ""))
+                ui.add(options_box, from_et, w=-1, t=8)
+
+            # ---- отправка: количество и задержки ----
+            ui.add(options_box, ui.section(T["section_send"]), w=-1, t=14, b=6)
+            count_et = ui.field(T["count_hint"], saved("count", "1") or "1")
+            first_et = ui.field(T["first_delay_hint"], saved("first_delay", "0") or "0")
+            interval_et = ui.field(T["interval_hint"], saved("interval", "2") or "2")
+
+            def field_col(title, et):
+                box = LinearLayout(ctx)
+                box.setOrientation(LinearLayout.VERTICAL)
+                ui.add(box, ui.label(title, 10.5, c["hint"]), w=-1, b=4)
+                ui.add(box, et, w=-1)
+                return box
+
+            send_row = LinearLayout(ctx)
+            send_row.setOrientation(LinearLayout.HORIZONTAL)
+            ui.add(send_row, field_col(T["count_label"], count_et), w=0, weight=1.0, r=4)
+            ui.add(send_row, field_col(T["first_delay_label"], first_et), w=0, weight=1.0, l=4, r=4)
+            ui.add(send_row, field_col(T["interval_label"], interval_et), w=0, weight=1.0, l=4)
+            ui.add(options_box, send_row, w=-1)
+
+            def on_order(i):
+                state["order"] = "round" if i == 1 else "grouped"
+
+            order_segment = ui.segment(
+                [T["order_grouped"], T["order_round"]],
+                1 if state["order"] == "round" else 0,
+                on_order,
+                size=13,
+            )
+            order_segment.setVisibility(8)  # нужен только при нескольких видах
+            ui.add(options_box, order_segment, w=-1, t=8)
+
+            # ---- сообщение / комментарий ----
+            ui.add(options_box, ui.section(T["section_message"]), w=-1, t=14, b=6)
+            comments_area = LinearLayout(ctx)
+            comments_area.setOrientation(LinearLayout.VERTICAL)
+            ui.add(options_box, comments_area, w=-1)
+
+            comment_state = {"same": "", "values": {}}
+            comment_widgets = {"same": None, "diff": []}
+            def message_total(per_gift):
+                # сколько сообщений будет отправлено: на обычной вкладке — по каждому виду
+                if state["tab"] == "regular":
+                    return per_gift * max(1, len(state["gifts"]))
+                return per_gift
+
+            def preview_total():
+                n = _preview_count(str(count_et.getText().toString()))
+                return min(MAX_GIFTS, message_total(n))
+
+            last_preview = {"n": preview_total()}
+
+            def collect_comments():
+                et = comment_widgets["same"]
+                if et is not None:
+                    comment_state["same"] = str(et.getText().toString())
+                for idx, f in enumerate(comment_widgets["diff"]):
+                    comment_state["values"][idx] = str(f.getText().toString())
+
+            def refresh_comments():
+                collect_comments()
+                comments_area.removeAllViews()
+                comment_widgets["same"] = None
+                comment_widgets["diff"] = []
+                cnt = last_preview["n"]
+                if cnt > 1:
+                    def on_comment_mode(i):
+                        state["comment_mode"] = "same" if i == 0 else "different"
+                        refresh_comments()
+
+                    ui.add(
+                        comments_area,
+                        ui.segment(
+                            [T["comment_same"], T["comment_different"]],
+                            0 if state["comment_mode"] == "same" else 1,
+                            on_comment_mode,
+                            size=13,
+                        ),
+                        w=-1,
+                        b=8,
+                    )
+                if cnt <= 1 or state["comment_mode"] == "same":
+                    et = ui.field(T["comment_field"], comment_state["same"])
+                    comment_widgets["same"] = et
+                    ui.add(comments_area, et, w=-1)
+                else:
+                    for i in range(cnt):
+                        val = comment_state["values"].get(i, "")
+                        et = ui.field(T["comment_field_n"] % (i + 1), val)
+                        comment_widgets["diff"].append(et)
+                        ui.add(comments_area, et, w=-1, b=8 if i < cnt - 1 else 0)
+
+            def on_count_changed():
+                picked = len(state["gifts"])
+                if picked:
+                    per = _preview_count(str(count_et.getText().toString()))
+                    pick_label.setText(T["pick_info"] % (picked, picked * per))
+                else:
+                    pick_label.setText(T["pick_none"])
+                order_segment.setVisibility(0 if picked > 1 and state["tab"] == "regular" else 8)
+                n = preview_total()
+                if n != last_preview["n"]:
+                    last_preview["n"] = n
+                    refresh_comments()
+
+            watcher = _text_watch(on_count_changed)
+            if watcher is not None:
+                try:
+                    count_et.addTextChangedListener(watcher)
+                except Exception as e:
+                    _info("count watcher: " + repr(e))
+            holder["sync"] = on_count_changed
+            refresh_comments()
+
+            def comments_for(cnt):
+                collect_comments()
+                if cnt <= 1 or state["comment_mode"] == "same":
+                    et = comment_widgets["same"]
+                    val = str(et.getText().toString()) if et is not None else comment_state["same"]
+                    return [val] * cnt
+                out = []
+                for i in range(cnt):
+                    if i < len(comment_widgets["diff"]):
+                        out.append(str(comment_widgets["diff"][i].getText().toString()))
+                    else:
+                        out.append(str(comment_state["values"].get(i, "")))
+                return out
+
+            def close():
+                try:
+                    holder["dlg"].dismiss()
+                except Exception:
+                    pass
+
+            def on_ok():
+                from_uid = 0
+                if from_et is not None and not state["outgoing"]:
+                    ft = str(from_et.getText().toString()).strip()
+                    if ft:
+                        from_uid = self._resolve_user(account, ft)
+                        if not from_uid:
+                            _toast(T["err_user_not_found"] % ft[:30])
+                            return
+                        try:
+                            self.set_setting("from_user", ft)
+                        except Exception:
+                            pass
+                    else:
+                        _toast(T["err_self_from_required"])
+                        return
+
+                raw_count = str(count_et.getText().toString()).strip()
+                cnt = _parse_count(raw_count, 1)
+                if cnt is None:
+                    if not raw_count or not re.fullmatch(r"\d+", raw_count):
+                        _toast(T["err_count_invalid"])
+                    else:
+                        _toast(T["err_count_range"] % MAX_GIFTS)
+                    return
+                first = _parse_delay(str(first_et.getText().toString()), 0.0)
+                interval = _parse_delay(str(interval_et.getText().toString()), 2.0)
+                if first is None or interval is None:
+                    _toast(T["err_delay_range"] % MAX_DELAY)
+                    return
+
+                if state["tab"] == "regular" and not state["gifts"]:
+                    _toast(T["err_pick_gift"])
+                    return
+                total_count = message_total(cnt)
+                if total_count > MAX_GIFTS:
+                    _toast(T["err_total_range"] % (total_count, MAX_GIFTS))
+                    return
+
+                params = None
+                if state["tab"] == "nft":
+                    params = {k: str(v.getText().toString()) for k, v in fields.items()}
+                    params["cur"] = _CURRENCIES[state["cur"]][1]
+                comments = comments_for(total_count)
+
+                try:
+                    self.set_setting("last_tab", state["tab"])
+                    self.set_setting("outgoing", bool(state["outgoing"]))
+                    self.set_setting("cur_idx", int(state["cur"]))
+                    self.set_setting("count", str(cnt))
+                    self.set_setting("first_delay", _fmt_num(first))
+                    self.set_setting("interval", _fmt_num(interval))
+                    self.set_setting("comment_mode", state["comment_mode"])
+                    self.set_setting("gift_order", state["order"])
+                    self.set_setting("gift_source", str(gift_src_et.getText().toString()).strip())
+                    for key, et in extra_fields.items():
+                        self.set_setting(key, str(et.getText().toString()).strip())
+                except Exception:
+                    pass
+
+                close()
+                if state["tab"] == "regular":
+                    self.send_regular_gifts(
+                        dialog_id, list(state["gifts"]), outgoing=state["outgoing"], from_uid=from_uid,
+                        comments=comments, count=cnt, first_delay=first, interval=interval, order=state["order"],
+                    )
+                else:
+                    self._save_params(params)
+                    self.send_visual_gift(
+                        dialog_id, params, outgoing=state["outgoing"], from_uid=from_uid,
+                        comments=comments, count=cnt, first_delay=first, interval=interval,
+                    )
+
+            def confirm_clear():
+                _confirm(
+                    ctx,
+                    T["clear_title"],
+                    T["clear_message"],
+                    T["clear_gifts"],
+                    lambda: self._clear_gifts(dialog_id),
+                    T["cancel"],
+                )
+
+            btns = LinearLayout(ctx)
+            btns.setOrientation(LinearLayout.HORIZONTAL)
+            btns.setGravity(16)  # CENTER_VERTICAL
+            clear = ui.label(T["clear_gifts"], 14, c["hint"], center=False)
+            clear.setGravity(19)  # LEFT | CENTER_VERTICAL
+            clear.setPadding(dp(4), dp(11), dp(8), dp(11))
+            clear.setOnClickListener(_view_click(confirm_clear))
+            ui.add(btns, clear, w=0, weight=1.0)
+            cancel = ui.label(T["cancel"], 15, c["accent"], bold=True, center=True)
+            cancel.setPadding(dp(16), dp(11), dp(16), dp(11))
+            cancel.setOnClickListener(_view_click(close))
+            ui.add(btns, cancel)
+            ok = ui.label(T["give"], 15, c["on_accent"], bold=True, center=True)
+            ok.setPadding(dp(24), dp(11), dp(24), dp(11))
+            ok.setBackground(_rounded(c["accent"], dp(12)))
+            ok.setOnClickListener(_view_click(on_ok))
+            ui.add(btns, ok, l=6)
+            ui.add(root, btns, w=-1, t=12)
+
+            stage = "dialog"
+            holder["dlg"] = _show_custom(ctx, root)
+        except Exception as e:
+            import traceback
+
+            log("[visual_gift] dialog: " + traceback.format_exc())
+            _toast(T["err_dialog_open"] % (locals().get("stage", "?"), repr(e)[:140]))
+
+    def _save_params(self, params):
+        for k, key in (
+            ("base", "base_slug"),
+            ("num", "num"),
+            ("model", "model_slug"),
+            ("backdrop", "backdrop_slug"),
+            ("pattern", "pattern_slug"),
+            ("issued", "issued"),
+            ("total", "total"),
+            ("price", "price"),
+        ):
+            try:
+                self.set_setting(key, params.get(k, ""))
+            except Exception:
+                pass
+
+    def _saved_params(self):
+        try:
+            cur_idx = int(self.get_setting("cur_idx", 0))
+        except Exception:
+            cur_idx = 0
+        if not (0 <= cur_idx < len(_CURRENCIES)):
+            cur_idx = 0
+        return {
+            "base": self.get_setting("base_slug", ""),
+            "num": self.get_setting("num", ""),
+            "model": self.get_setting("model_slug", ""),
+            "backdrop": self.get_setting("backdrop_slug", ""),
+            "pattern": self.get_setting("pattern_slug", ""),
+            "issued": self.get_setting("issued", ""),
+            "total": self.get_setting("total", ""),
+            "price": self.get_setting("price", ""),
+            "cur": _CURRENCIES[cur_idx][1],
+        }
+
+    def _confirm_clear_all(self, view=None):
+        T = self._t()
+        try:
+            ctx = jclass("org.telegram.ui.LaunchActivity").instance
+        except Exception:
+            ctx = None
+        if ctx is None:
+            self._clear_gifts()
+            return
+        _confirm(
+            ctx,
+            T["clear_title"],
+            T["clear_all_message"],
+            T["clear_gifts"],
+            self._clear_gifts,
+            T["cancel"],
+        )
+
+    def create_settings(self):
+        T = self._t()
+        return [
+            Header(text=T["s_main"]),
+            Selector(
+                key="lang",
+                text=T["s_lang"],
+                default=0,
+                items=list(T["s_lang_items"]),
+            ),
+            Divider(),
+            Header(text=T["s_behavior"]),
+            Switch(key="persist", text=T["s_persist"], default=True, subtext=T["s_persist_sub"]),
+            Switch(key="thumbs", text=T["s_thumbs"], default=True, subtext=T["s_thumbs_sub"]),
+            Switch(key="fx_open", text=T["s_fx_open"], default=True),
+            Switch(key="fx_confetti", text=T["s_fx_confetti"], default=True),
+            Switch(
+                key="menu_item",
+                text=T["s_menu"],
+                default=True,
+                subtext=T["s_menu_sub"],
+                on_change=self._on_menu_switch,
+            ),
+            Switch(
+                key="owner_avatar",
+                text=T["s_owner_avatar"],
+                default=False,
+                subtext=T["s_owner_avatar_sub"],
+            ),
+            Switch(
+                key="debug",
+                text=T["s_debug"],
+                default=False,
+                subtext=T["s_debug_sub"],
+            ),
+            Divider(),
+            Text(
+                text=T["s_clear_all"],
+                subtext=T["s_clear_all_sub"],
+                icon="msg_delete",
+                on_click=self._confirm_clear_all,
+            ),
+        ]
+
+    def _schedule_batch(self, count, first_delay, interval, action):
+        count = max(1, int(count))
+        first_ms = max(0, int(round(float(first_delay) * 1000)))
+        step_ms = max(0, int(round(float(interval) * 1000)))
+
+        def step(i):
+            try:
+                action(i)
+            except Exception as e:
+                log("[visual_gift] batch step %d: %s" % (i, repr(e)))
+            if i + 1 < count:
+                def next_step():
+                    step(i + 1)
+
+                if step_ms > 0:
+                    try:
+                        run_on_ui_thread(next_step, step_ms)
+                    except Exception:
+                        run_on_ui_thread(next_step)
+                else:
+                    run_on_ui_thread(next_step)
+
+        def start():
+            step(0)
+
+        if first_ms > 0:
+            try:
+                run_on_ui_thread(start, first_ms)
+            except Exception:
+                run_on_ui_thread(start)
+        else:
+            run_on_ui_thread(start)
+
+    def send_regular_gifts(
+        self, dialog_id, infos, outgoing=False, from_uid=0,
+        comments=None, count=1, first_delay=0.0, interval=0.0, order="grouped",
+    ):
+        """Отправляет по count штук каждого подарка из infos одной очередью.
+
+        order: "grouped" — сначала все одного вида, "round" — все виды по кругу.
+        """
+        T = self._t()
+        try:
+            C = _classes()
+            if C["gift_action"] is None:
+                _toast(T["err_no_regular_class"])
+                return
+            account = UserConfig.selectedAccount
+            peer = dialog_id or self._current_chat_id()
+            if not peer or peer < 0:
+                _toast(T["err_open_chat_only"])
+                return
+            count = max(1, int(count))
+            groups = []
+            for info in infos:
+                total, remains = info.get("total"), info.get("remains")
+                base_num = 0
+                if total and total > 0 and remains is not None:
+                    base_num = max(1, total - remains + 1)
+                group = []
+                for k in range(count):
+                    num = min(base_num + k, total) if base_num else 0
+                    group.append((info["raw"], num))
+                groups.append(group)
+            if order == "round":
+                queue = [item for lap in zip(*groups) for item in lap]
+            else:
+                queue = [item for group in groups for item in group]
+            if not queue:
+                return
+            texts = _normalize_comments(comments, len(queue), "")
+
+            def insert(i):
+                gift, num = queue[i]
+                self._insert_message(
+                    C, account, peer, gift, regular=True, text=texts[i], outgoing=outgoing,
+                    from_uid=from_uid, gift_num=num,
+                )
+
+            self._schedule_batch(len(queue), first_delay, interval, insert)
+        except Exception as e:
+            log("[visual_gift] regular send error: " + repr(e))
+            _toast(T["err_generic"] % repr(e)[:150])
+
+    def _resolve_online(self, account, name, cb):
+        """@username или ID → ID пользователя; незнакомый username запрашивается у сервера."""
+        uid = self._resolve_user(account, name)
+        if uid:
+            cb(uid)
+            return
+
+        def on(resp, err):
+            result = 0
+            mc = MessagesController.getInstance(account)
+            if err is None and resp is not None and resp.users.size() > 0:
+                users = resp.users
+                result = int(users.get(0).id)
+
+                def apply():
+                    mc.putUsers(users, False)
+                    cb(result)
+
+                run_on_ui_thread(apply)
+                return
+            run_on_ui_thread(lambda: cb(result))
+
+        try:
+            req = TLRPC.TL_contacts_resolveUsername()
+            req.username = name
+            ConnectionsManager.getInstance(account).sendRequest(req, _Callback(on, self))
+        except Exception as e:
+            _info("resolve username: " + repr(e)[:120])
+            cb(0)
+
+    def _profile_gifts(self, account, uid, done, offset="", page=0, acc=None):
+        acc = [] if acc is None else acc
+
+        def on(resp, err):
+            next_offset = ""
+            if err is None and resp is not None:
+                gifts = resp.gifts
+                for i in range(gifts.size()):
+                    try:
+                        info = _gift_info(gifts.get(i).gift)
+                        if info is not None and info["doc"] is not None:
+                            acc.append(info)
+                    except Exception:
+                        continue
+                next_offset = str(resp.next_offset or "")
+            elif err is not None:
+                _info("profile gifts: " + str(err.text))
+
+            def proceed():
+                if next_offset and page < 19:
+                    self._profile_gifts(account, uid, done, next_offset, page + 1, acc)
+                else:
+                    done(acc)
+
+            run_on_ui_thread(proceed)
+
+        try:
+            req = jclass("org.telegram.tgnet.tl.TL_stars$getSavedStarGifts")()
+            req.peer = MessagesController.getInstance(account).getInputPeer(jlong(int(uid)))
+            req.exclude_unique = True
+            req.offset = offset
+            req.limit = 100
+            ConnectionsManager.getInstance(account).sendRequest(req, _Callback(on, self))
+        except Exception as e:
+            _info("profile gifts request: " + repr(e)[:150])
+            done(acc)
+
+    def _add_profile_gifts(self, account, uids, done):
+        queue = []
+        for uid in uids:
+            if uid and uid > 0 and uid not in queue:
+                queue.append(uid)
+        added = []
+
+        def merge(infos):
+            gifts = VisualGiftPlugin._gifts
+            known = set(int(i["raw"].id) for i in gifts)
+            for info in infos:
+                gid = int(info["raw"].id)
+                if gid not in known:
+                    known.add(gid)
+                    info["extra"] = True
+                    gifts.append(info)
+                    added.append(info)
+            next_uid()
+
+        def next_uid():
+            if queue:
+                self._profile_gifts(account, queue.pop(0), merge)
+                return
+            if added:
+                _write_cached_gifts(VisualGiftPlugin._gifts)
+            done(len(added))
+
+        def start(gifts, err):
+            if VisualGiftPlugin._gifts is None:
+                _toast(err or self._t()["no_gifts"])
+                return
+            next_uid()
+
+        self._load_gifts(start)
+
+    def send_visual_gift(
+        self, dialog_id=0, params=None, outgoing=False, from_uid=0,
+        comments=None, count=1, first_delay=0.0, interval=0.0,
+    ):
+        T = self._t()
+        try:
+            C = _classes()
+            missing = [k for k in ("request", "action") if C.get(k) is None]
+            if missing:
+                _toast(T["err_missing_classes"] % ", ".join(missing))
+                return
+
+            account = UserConfig.selectedAccount
+            if not dialog_id:
+                dialog_id = self._current_chat_id()
+            if not dialog_id or dialog_id < 0:
+                _toast(T["err_private_only"])
+                return
+            sender = dialog_id
+
+            params = params or self._saved_params()
+            base = _parse_slug(params.get("base"))
+            if not base:
+                _toast(T["err_paste_link"])
+                return
+            count = max(1, int(count))
+            texts = _normalize_comments(comments, count, "")
+
+            slugs = {
+                "base": base,
+                "model": _parse_slug(params.get("model")),
+                "backdrop": _parse_slug(params.get("backdrop")),
+                "pattern": _parse_slug(params.get("pattern")),
+            }
+            num_raw = re.sub(r"\D", "", params.get("num") or "")
+            num = int(num_raw) if num_raw else _slug_number(base)
+
+            need = list({s for s in slugs.values() if s})
+            results = {}
+            pending = {"n": len(need)}
+
+            def finish():
+                def work():
+                    try:
+                        gift = self._build_gift(results, slugs, num, params)
+                        if gift is None:
+                            _toast(T["err_gift_build"])
+                            return
+
+                        def start():
+                            def insert(i):
+                                self._insert_message(
+                                    C, account, sender, gift, text=texts[i],
+                                    outgoing=outgoing, from_uid=from_uid,
+                                )
+
+                            self._schedule_batch(count, first_delay, interval, insert)
+
+                        run_on_ui_thread(start)
+                    except Exception as ex:
+                        _toast(T["err_build"] % repr(ex)[:120])
+
+                threading.Thread(target=work, daemon=True).start()
+
+            def on_one(slug):
+                def cb(response, error):
+                    if error is not None or response is None:
+                        try:
+                            reason = str(error.text) if error is not None else T["err_empty_response"]
+                        except Exception:
+                            reason = T["err_unknown"]
+                        _toast(T["err_gift_fetch"] % (slug, reason))
+                        return
+                    try:
+                        results[slug] = response.gift
+                    except Exception:
+                        _toast(T["err_no_gift_field"])
+                        return
+                    pending["n"] -= 1
+                    if pending["n"] == 0:
+                        finish()
+
+                return cb
+
+            conn = ConnectionsManager.getInstance(account)
+            for slug in need:
+                req = C["request"]()
+                req.slug = slug
+                conn.sendRequest(req, _Callback(on_one(slug), self))
+        except Exception as e:
+            log("[visual_gift] send error: " + repr(e))
+            _toast(T["err_generic"] % repr(e)[:150])
+
+    def _resolve_user(self, account, text):
+        t = (text or "").strip().lstrip("@")
+        if not t:
+            return 0
+        if re.fullmatch(r"\d+", t):
+            return int(t)
+        try:
+            obj = MessagesController.getInstance(account).getUserOrChat(t)
+            if obj is not None and "user" in str(obj.getClass().getSimpleName()).lower():
+                return int(obj.id)
+        except Exception as e:
+            _info("resolve user: " + repr(e)[:100])
+        return 0
+
+    @staticmethod
+    def _kind(a):
+        try:
+            n = str(a.getClass().getSimpleName()).lower()
+        except Exception:
+            return None
+        if "attributemodel" in n:
+            return "model"
+        if "attributebackdrop" in n:
+            return "backdrop"
+        if "attributepattern" in n:
+            return "pattern"
+        return None
+
+    def _pick(self, gift, kind):
+        try:
+            raw = gift.attributes
+            for i in range(raw.size()):
+                if self._kind(raw.get(i)) == kind:
+                    return raw.get(i)
+        except Exception:
+            pass
+        return None
+
+    def _get_user(self, account, uid):
+        try:
+            uc = UserConfig.getInstance(account)
+            if uid == int(uc.getClientUserId()):
+                return uc.getCurrentUser()
+            return MessagesController.getInstance(account).getUser(jclass("java.lang.Long")(jlong(uid)))
+        except Exception as e:
+            _info("get user: " + repr(e)[:100])
+            return None
+
+    def _user_name(self, account, uid, fallback=None):
+        if fallback is None:
+            fallback = self._t()["you"]
+        try:
+            user = self._get_user(account, uid)
+            if user is not None:
+                UserObject = jclass("org.telegram.messenger.UserObject")
+                name = str(UserObject.getUserName(user))
+                if name:
+                    return name
+        except Exception as e:
+            _info("user name: " + repr(e)[:100])
+        return fallback
+
+    def _nft_caption(self, account, frm, to, outgoing):
+        T = self._t()
+        if outgoing:
+            tpl = self.get_setting("cap_out", T["nft_cap_out_default"])
+            who = to
+        else:
+            tpl = self.get_setting("cap_in", T["nft_cap_in_default"])
+            who = frm
+        if not tpl:
+            return ""
+        if "{name}" not in tpl:
+            return tpl
+        name = self._user_name(account, who, fallback="")
+        if not name:
+            return ""
+        marker = "un1"
+        src = tpl.replace("{name}", marker, 1).replace("{name}", name)
+        try:
+            user = self._get_user(account, who)
+            if user is not None:
+                return MessageObject.replaceWithLink(src, marker, user)
+        except Exception as e:
+            _info("replaceWithLink: " + repr(e)[:100])
+        return src.replace(marker, name)
+
+    def _fix_owner(self, gift, owner_uid, account):
+        for name in ("owner_address", "gift_address"):
+            try:
+                setattr(gift, name, None)
+            except Exception:
+                pass
+        try:
+            flags = int(gift.flags)
+        except Exception:
+            flags = 0
+        if self.get_setting("owner_avatar", False):
+            try:
+                owner = TLRPC.TL_peerUser()
+                owner.user_id = owner_uid
+                gift.owner_id = owner
+                gift.owner_name = None
+                flags = (flags | 1) & ~(2 | 4 | 8)  # owner_id есть; имя, адрес, контракт убраны
+            except Exception as e:
+                _info("owner_id: " + repr(e)[:100])
+        else:
+            try:
+                gift.owner_id = None
+                gift.owner_name = self._user_name(account, owner_uid)
+                flags = (flags | 2) & ~(1 | 4 | 8)
+            except Exception as e:
+                _info("owner_name: " + repr(e)[:100])
+        try:
+            gift.flags = flags
+        except Exception as e:
+            _info("owner flags: " + repr(e)[:100])
+
+    def _convert_server_price(self, gift, target):
+        T = self._t()
+        try:
+            amount = int(gift.value_amount)
+            src = str(gift.value_currency or "").upper()
+        except Exception:
+            return
+        if amount <= 0 or not src or not target or src == target:
+            return
+        new = _convert(amount, src, target)
+        if new is None:
+            _toast(T["err_rates"] % src)
+            return
+        try:
+            gift.value_amount = new
+            gift.value_currency = target
+            try:
+                gift.flags |= 256
+            except Exception:
+                pass
+        except Exception as e:
+            _toast(T["err_save_price"] % repr(e)[:80])
+
+    def _debug_dialog(self, text):
+        if not self.get_setting("debug", False):
+            return
+        try:
+            frag = get_last_fragment()
+            ctx = frag.getParentActivity()
+            pad = int(16 * float(ctx.getResources().getDisplayMetrics().density) + 0.5)
+            tv = TextView(ctx)
+            tv.setText(text)
+            tv.setTextSize(2, 12.0)
+            tv.setTextColor(_theme_colors()["text"])
+            tv.setTextIsSelectable(True)
+            tv.setPadding(pad, pad, pad, pad)
+            sv = ScrollView(ctx)
+            sv.addView(tv)
+            _show_custom(ctx, sv)
+        except Exception as e:
+            _toast("debug: " + str(text)[:250] + " | " + repr(e)[:60])
+
+    def _diag(self, gift):
+        if not self.get_setting("debug", False):
+            return
+        T = self._t()
+        vals = []
+        for n in ("availability_issued", "availability_total", "value_amount", "value_currency", "owner_address", "flags"):
+            try:
+                vals.append("%s=%s" % (n, getattr(gift, n)))
+            except Exception:
+                vals.append(n + "=" + T["dbg_no_field"])
+        txt = T["dbg_server_nft"] + "\n".join(vals)
+        run_on_ui_thread(lambda: self._debug_dialog(txt))
+
+    def _apply_stats(self, gift, params):
+        T = self._t()
+
+        def digits(v):
+            d = re.sub(r"\D", "", v or "")
+            return int(d) if d else None
+
+        issued = digits(params.get("issued"))
+        total = digits(params.get("total"))
+        for name, val in (("availability_issued", issued), ("availability_total", total)):
+            if val is None:
+                continue
+            try:
+                setattr(gift, name, val)
+            except Exception as e:
+                _info("%s: %s" % (name, repr(e)[:100]))
+
+        raw = (params.get("price") or "").replace(",", ".").replace(" ", "")
+        if raw:
+            try:
+                amount = int(round(float(raw) * 100))  # копейки/центы
+                gift.value_amount = amount
+                gift.value_currency = params.get("cur") or "USD"
+                try:
+                    gift.flags |= 256  # флаг наличия value_amount / value_currency
+                except Exception:
+                    pass
+            except ValueError:
+                _toast(T["err_price_number"])
+            except Exception as e:
+                _toast(T["err_no_price_field"] % repr(e)[:80])
+        else:
+            self._convert_server_price(gift, params.get("cur") or "USD")
+        self._diag(gift)
+
+    def _build_gift(self, results, slugs, num, params=None):
+        T = self._t()
+        base = results.get(slugs["base"])
+        if base is None:
+            return None
+
+        attrs = ArrayList()
+        try:
+            raw = base.attributes
+            for i in range(raw.size()):
+                attrs.add(raw.get(i))
+        except Exception as e:
+            _toast(T["err_read_attrs"] % repr(e)[:120])
+            return None
+
+        for i in range(attrs.size()):
+            k = self._kind(attrs.get(i))
+            if k and slugs.get(k):
+                donor = results.get(slugs[k])
+                repl = self._pick(donor, k) if donor is not None else None
+                if repl is not None:
+                    attrs.set(i, repl)
+
+        c = _hex_to_int(self.get_setting("center_color", "") or "", None)
+        e = _hex_to_int(self.get_setting("edge_color", "") or "", None)
+        p = _hex_to_int(self.get_setting("pattern_color", "") or "", None)
+        for i in range(attrs.size()):
+            if self._kind(attrs.get(i)) == "backdrop":
+                bd = attrs.get(i)
+                if c is not None:
+                    bd.center_color = c
+                if e is not None:
+                    bd.edge_color = e
+                if p is not None:
+                    bd.pattern_color = p
+
+        if attrs.size() == 0:
+            _info("gift structure: " + _describe(base))
+            _toast(T["err_no_attrs"])
+            return None
+
+        base.attributes = attrs
+        if params:
+            self._apply_stats(base, params)
+        if num is not None:
+            try:
+                base.num = int(num)
+            except Exception:
+                pass
+        return base
+
+    def _play_effects(self, account, sender, mo, open_sheet_allowed=True):
+        def later(fn, delay_ms):
+            try:
+                run_on_ui_thread(fn, delay_ms)
+            except Exception:
+                run_on_ui_thread(fn)
+
+        def scroll():
+            try:
+                get_last_fragment().scrollToLastMessage(False, False)
+            except Exception as e:
+                _info("scroll: " + repr(e))
+
+        def confetti():
+            if not self.get_setting("fx_confetti", True):
+                return
+            try:
+                LaunchActivity = jclass("org.telegram.ui.LaunchActivity")
+                LaunchActivity.instance.getFireworksOverlay().start(True)
+            except Exception as e:
+                _info("confetti: " + repr(e))
+
+        def open_sheet():
+            if not open_sheet_allowed or not self.get_setting("fx_open", True):
+                return
+            try:
+                sheet_cls = None
+                for name in (
+                    "org.telegram.ui.Stars.StarGiftSheet",
+                    "org.telegram.ui.Gifts.StarGiftSheet",
+                    "org.telegram.ui.Components.Premium.StarGiftSheet",
+                ):
+                    try:
+                        sheet_cls = jclass(name)
+                        break
+                    except Exception:
+                        continue
+                if sheet_cls is None:
+                    _info("StarGiftSheet не найден")
+                    return
+                frag = get_last_fragment()
+                ctx = frag.getParentActivity()
+                provider = None
+                try:
+                    provider = frag.getResourceProvider()
+                except Exception:
+                    pass
+                sheet = sheet_cls(ctx, account, jlong(sender), provider)
+                sheet.set(mo)
+                sheet.show()
+            except Exception:
+                import traceback
+
+                _info("open sheet: " + traceback.format_exc())
+
+        later(scroll, 150)
+        later(confetti, 450)
+        later(open_sheet, 700)
+
+    def _insert_message(
+        self, C, account, peer_uid, gift, regular=False, text="", outgoing=False, from_uid=0, gift_num=0,
+    ):
+        T = self._t()
+        stage = "start"
+        try:
+            stage = "1: prepare"
+            uc = UserConfig.getInstance(account)
+            me = uc.getClientUserId()
+            if outgoing:
+                frm, to = me, peer_uid  # я дарю собеседнику
+            else:
+                frm, to = (from_uid or peer_uid), me  # мне дарит собеседник (или указанный пользователь)
+
+            if not regular:
+                self._fix_owner(gift, to, account)
+            new_id = uc.getNewMessageId()
+
+            def build(variant):
+                if regular:
+                    action = C["gift_action"]()
+                    action.gift = gift
+                    for name, val in (
+                        ("name_hidden", False),
+                        ("saved", False),
+                        ("converted", False),
+                        ("upgraded", False),
+                        ("refunded", False),
+                        ("can_upgrade", False),
+                    ):
+                        try:
+                            setattr(action, name, val)
+                        except Exception:
+                            pass
+                    try:
+                        action.convert_stars = int(gift.convert_stars)
+                    except Exception:
+                        pass
+                    if gift_num:
+                        try:
+                            action.gift_num = int(gift_num)
+                            try:
+                                action.flags |= 1 << 19
+                            except Exception:
+                                pass
+                        except Exception as e:
+                            _info("gift_num: " + repr(e)[:100])
+                else:
+                    action = C["action"]()
+                    action.gift = gift
+                    for name, val in (("upgrade", False), ("transferred", True), ("saved", False), ("refunded", False)):
+                        try:
+                            setattr(action, name, val)
+                        except Exception:
+                            pass
+
+                if text:
+                    try:
+                        tw = TLRPC.TL_textWithEntities()
+                        tw.text = text
+                        tw.entities = ArrayList()
+                        action.message = tw
+                    except Exception as e:
+                        _info("message text: " + repr(e)[:100])
+
+                try:
+                    giver = TLRPC.TL_peerUser()
+                    giver.user_id = frm
+                    receiver = TLRPC.TL_peerUser()
+                    receiver.user_id = to
+                    if not regular or variant.get("act_from"):
+                        action.from_id = giver
+                    if not regular or variant.get("act_peer"):
+                        action.peer = receiver
+                except Exception:
+                    pass
+
+                msg = TLRPC.TL_messageService()
+                msg.id = new_id
+                msg.local_id = new_id
+                msg.out = bool(outgoing)
+                msg.unread = False
+                msg.date = int(time.time())
+                msg.dialog_id = peer_uid
+                msg.action = action
+                msg.flags = 256
+                msg.from_id = TLRPC.TL_peerUser()
+                msg.from_id.user_id = frm
+                msg.peer_id = TLRPC.TL_peerUser()
+                msg.peer_id.user_id = frm if variant.get("peer_other") else to
+                return msg, MessageObject(account, msg, True, True)
+
+            stage = "2: message"
+            # Разные сборки по-разному собирают подпись служебного сообщения —
+            # перебираем варианты, пока в тексте не появится имя отправителя.
+            variants = [{}]
+            sender_name = ""
+            if regular and not outgoing:
+                variants = [
+                    {},
+                    {"act_from": True},
+                    {"peer_other": True},
+                    {"peer_other": True, "act_from": True},
+                    {"act_from": True, "act_peer": True},
+                ]
+                sender_name = self._user_name(account, frm, fallback="")
+            first_word = sender_name.split()[0] if sender_name.split() else ""
+
+            msg = mo = None
+            chosen = None
+            report = []
+            for v in variants:
+                m, o = build(v)
+                try:
+                    shown = str(o.messageText)
+                except Exception:
+                    shown = ""
+                report.append("%s -> %s" % (v or "default", shown[:80]))
+                if msg is None:
+                    msg, mo = m, o
+                if not first_word or first_word in shown:
+                    msg, mo, chosen = m, o, v
+                    break
+            if first_word and chosen is None:
+                try:
+                    stars = int(gift.stars)
+                    mo.messageText = T["gift_from"] % (sender_name, stars)
+                except Exception as e:
+                    _info("override text: " + repr(e)[:100])
+            if not regular:
+                cap = self._nft_caption(account, frm, to, outgoing)
+                if cap:
+                    try:
+                        mo.messageText = cap
+                    except Exception as e:
+                        _info("nft caption: " + repr(e)[:100])
+            if regular:
+                self._debug_dialog(
+                    T["dbg_regular_title"]
+                    % (chosen if chosen is not None else T["dbg_no_variant"], "\n".join(report))
+                )
+            uc.saveConfig(False)
+
+            stage = "3: MessageObject"
+            arr = ArrayList()
+            arr.add(mo)
+
+            # Без сохранения в базу подарок пропадёт после переоткрытия чата.
+            persisted = False
+            if self.get_setting("persist", True):
+                stage = "4: save to database"
+                msgs = ArrayList()
+                msgs.add(msg)
+                storage = MessagesStorage.getInstance(account)
+                try:
+                    storage.putMessages(msgs, False, True, False, 0, 0, jlong(0))
+                except Exception:
+                    storage.putMessages(msgs, False, True, False, 0, 0)
+                persisted = True
+
+            stage = "5: show in chat"
+            try:
+                MessagesController.getInstance(account).updateInterfaceWithMessages(jlong(peer_uid), arr, 0)
+                self._remember_gift(peer_uid, new_id)
+                self._play_effects(account, peer_uid, mo, open_sheet_allowed=not regular)
+            except Exception:
+                import traceback
+
+                _info("live update failed: " + traceback.format_exc())
+                if persisted:
+                    _toast(T["err_reopen_chat"])
+                else:
+                    raise
+        except Exception as e:
+            try:
+                import traceback
+
+                _info("insert error at stage " + stage + ": " + traceback.format_exc())
+            except Exception:
+                pass
+            _toast(T["err_step"] % (stage, repr(e)[:140]))
